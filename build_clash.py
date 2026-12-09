@@ -85,7 +85,18 @@ def parse_rows(raw, country):
             continue
         rows.append((score, speed, sess, r))
     rows.sort(key=lambda x: -x[0])
-    return rows
+    # The same physical server sometimes appears as several rows (same IP,
+    # different ports/hostnames). Keep only the highest-Score row per IP so one
+    # box cannot eat several pool slots (and one IP is reputation-checked once).
+    seen = set()
+    deduped = []
+    for item in rows:
+        ip = item[3].get("IP")
+        if ip in seen:
+            continue
+        seen.add(ip)
+        deduped.append(item)
+    return deduped
 
 
 # ---------------- fast IP reputation check (single source: ip-api.com batch) ----------------
@@ -103,13 +114,18 @@ def _save_cache(cache):
     now = time.time()
     cache = {ip: ent for ip, ent in cache.items()
              if now - ent.get("ts", 0) < CACHE_TTL}
+    # Temp name carries the pid: two country runs in the same cron minute would
+    # otherwise share one .tmp and stomp each other. Clean up on failure.
+    tmp = "%s.tmp.%d" % (CACHE_PATH, os.getpid())
     try:
-        tmp = CACHE_PATH + ".tmp"
         with open(tmp, "w") as f:
             json.dump(cache, f)
         os.replace(tmp, CACHE_PATH)
     except Exception:
-        pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 def ip_check(ips):
     """Return (verdicts, degraded, elapsed).
@@ -118,6 +134,7 @@ def ip_check(ips):
     and only demotes within the main pool. Any failure -> all unknown + degraded=True.
     """
     t0 = time.monotonic()
+    ips = list(dict.fromkeys(ips))  # one verdict per unique IP, however often listed
     verdicts = {ip: None for ip in ips}
     if not CHECK_ENABLED:
         print("WARN: IP check disabled via VPNGATE_IP_CHECK=0; ranking by Score only",
@@ -219,9 +236,12 @@ def main():
     pub = [x for x in rows if x[3]["HostName"].startswith("public-vpn")]
     oth = [x for x in rows if not x[3]["HostName"].startswith("public-vpn")]
     # Wider candidate net than the final pool, keeping the public-vpn preference:
-    # up to 6 public + rest others, up to TOP_N+CAND_EXTRA.
+    # up to 6 public, and whatever public is short of that quota is backfilled
+    # from the others, up to TOP_N+CAND_EXTRA total. (Countries with few or no
+    # public-vpn nodes used to silently lose up to 6 candidate slots here.)
     cand_n = top_n + CAND_EXTRA
-    rows = pub[:6] + oth[: max(0, cand_n - 6)]
+    picked_pub = pub[:min(6, cand_n)]
+    rows = picked_pub + oth[:cand_n - len(picked_pub)]
     rows.sort(key=lambda x: -x[0])
 
     verdicts, check_degraded, check_elapsed = ip_check([r["IP"] for (_, _, _, r) in rows])
@@ -327,13 +347,24 @@ rules:
   - MATCH,节点选择
 """ % ("\n".join(proxies), group_list, group_list)
 
-    tmp_out = out_path + ".tmp"
-    with open(tmp_out, "w") as f:
-        f.write(yaml)
-    os.replace(tmp_out, out_path)
+    tmp_out = "%s.tmp.%d" % (out_path, os.getpid())
+    try:
+        with open(tmp_out, "w") as f:
+            f.write(yaml)
+        os.replace(tmp_out, out_path)
+    except Exception:
+        try:
+            os.unlink(tmp_out)
+        except OSError:
+            pass
+        raise
 
+    # Counts come from the report (nodes actually written), not the pool lists:
+    # a node skipped during rendering must not inflate the reported numbers.
+    main_ok = sum(1 for x in report if x["tier"] == "main")
+    spare_ok = sum(1 for x in report if x["tier"] == "spare")
     print("nodes: %d (main %d, spares %d) -> %s"
-          % (len(names), len(main_pool), len(spares), out_path), file=sys.stderr)
+          % (len(names), main_ok, spare_ok, out_path), file=sys.stderr)
     print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
     summary = {
         "country": country,
@@ -347,7 +378,7 @@ rules:
             "unknown_candidates": sum(1 for v in verdicts.values() if v is None),
             "elapsed_sec": round(check_elapsed, 2),
         },
-        "pool": {"main": len(main_pool), "spare_topped_up": len(spares),
+        "pool": {"main": main_ok, "spare_topped_up": spare_ok,
                  "total": len(names), "min_main": min_main, "top_n": top_n},
     }
     print(json.dumps(summary, ensure_ascii=False))

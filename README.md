@@ -52,7 +52,7 @@ python3 build_clash.py [--country JP] [--out vpngate-jp.yaml] [--top-n 8] [--min
 
 **法一：自己的服务器上放静态文件。** 把输出文件写到 Web 服务器的静态目录里（nginx / Caddy 都行），比如输出到 `/var/www/sub/vpngate-jp.yaml`，订阅地址就是 `https://你的域名/sub/vpngate-jp.yaml`。路径里带一段随机字符串当口令，别用太好猜的文件名。
 
-**法二：GitHub 托管。** 把生成的 YAML 推到一个仓库（私有仓库更稳妥），订阅地址用 raw 链接：`https://raw.githubusercontent.com/<用户名>/<仓库>/main/vpngate-jp.yaml`；公开仓库还可以套一层 jsDelivr CDN：`https://cdn.jsdelivr.net/gh/<用户名>/<仓库>@main/vpngate-jp.yaml`，国内访问更稳。注意公开仓库等于公开订阅，谁拿到链接谁能用。
+**法二：GitHub 托管（只限公开仓库）。** 把生成的 YAML 推到一个**公开**仓库，订阅地址用 raw 链接：`https://raw.githubusercontent.com/<用户名>/<仓库>/main/vpngate-jp.yaml`；还可以套一层 jsDelivr CDN：`https://cdn.jsdelivr.net/gh/<用户名>/<仓库>@main/vpngate-jp.yaml`，国内访问更稳。私有仓库行不通：它的 raw 链接要带临时令牌才能打开，令牌很快过期，客户端没法拿它当长期订阅地址。注意公开仓库等于公开订阅，谁拿到链接谁能用。不想公开订阅的，要么改用 Secret Gist（gist 本身不公开、raw 地址是一长串不可猜的字符串，拿到链接才能下载），要么回到法一，在自己的服务器上用随机路径托管。
 
 定时刷新挂 cron，每 3 小时一轮，日志留痕：
 
