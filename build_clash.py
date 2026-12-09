@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Build a Mihomo (Clash) config from the VPN Gate CSV: Japan nodes + url-test auto-switch group.
+
+Pipeline: CSV -> filter JP -> Score pre-rank (wider candidate net) -> fast IP reputation
+check -> main pool ranks clean first, then proxy-only nodes (demoted, not excluded);
+hosting=true (datacenter range) is the ONLY hard flag: those are spares used ONLY to
+top the pool up to MIN_MAIN -> generate YAML. (Soft rule set by user 2026-12-09:
+ip-api "proxy" fires on nearly every public VPN exit, so it must not exclude.)
+
+IP check (added 2026-12-09): single source = ip-api.com /batch (proxy/hosting flags),
+one batched POST for all candidates. Why single source (verified 2026-12-09 from this
+egress): proxycheck.io free quota is per-IP and already exhausted on the shared egress
+IP; getipintel rejects gmail contact addresses (code -5); ipwho.is free tier no longer
+returns its security flags. So this is ONE library's word, not a cross-check -- ip-api
+"proxy" roughly means "seen as VPN/proxy exit", "hosting" means datacenter range.
+A second source can be plugged into ip_check() later without touching the ranking code.
+
+Failure policy: any check failure/timeout degrades to plain Score order (verdict=None),
+logged in the summary JSON + stderr. The check has a hard time budget and never blocks
+generation. Disable entirely with VPNGATE_IP_CHECK=0.
+Results are cached 6h in ip_check_cache.json next to this script (keeps ip-api's
+45 req/min free limit comfortably away; one refresh = one batch request).
+"""
+import base64, csv, io, re, sys, json, os, time
+import urllib.request, urllib.error
+
+CSV_PATH = sys.argv[1]
+OUT_PATH = sys.argv[2]
+TOP_N = int(sys.argv[3]) if len(sys.argv) > 3 else 8
+MIN_MAIN = int(sys.argv[4]) if len(sys.argv) > 4 else 3  # main pool floor; spares only top up to this
+CAND_EXTRA = 6          # candidate net = TOP_N + CAND_EXTRA, so demotion has material to work with
+CHECK_ENABLED = os.environ.get("VPNGATE_IP_CHECK", "1") != "0"
+CHECK_BUDGET = float(os.environ.get("VPNGATE_CHECK_BUDGET", "25"))  # seconds, whole check stage
+CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ip_check_cache.json")
+CACHE_TTL = 6 * 3600
+
+raw = open(CSV_PATH, "rb").read().decode("utf-8", errors="replace")
+lines = [l for l in raw.splitlines() if l and not l.startswith("*")]
+lines = [l[1:] if l.startswith("#") else l for l in lines]
+text = "\n".join(lines)
+reader = csv.DictReader(io.StringIO(text))
+rows = []
+for r in reader:
+    if r.get("CountryShort") != "JP":
+        continue
+    try:
+        score = int(r["Score"]); speed = int(r["Speed"]); sess = int(r["NumVpnSessions"])
+    except Exception:
+        continue
+    rows.append((score, speed, sess, r))
+rows.sort(key=lambda x: -x[0])
+pub = [x for x in rows if x[3]["HostName"].startswith("public-vpn")]
+oth = [x for x in rows if not x[3]["HostName"].startswith("public-vpn")]
+# Wider candidate net than the final pool (was: pub[:4] + oth[:TOP_N-4] exactly),
+# keeping the public-vpn preference: up to 6 public + rest others, up to TOP_N+CAND_EXTRA.
+cand_n = TOP_N + CAND_EXTRA
+rows = pub[:6] + oth[: max(0, cand_n - 6)]
+rows.sort(key=lambda x: -x[0])
+
+# ---------------- fast IP reputation check (single source: ip-api.com batch) ----------------
+
+def _load_cache():
+    try:
+        with open(CACHE_PATH) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def _save_cache(cache):
+    try:
+        with open(CACHE_PATH, "w") as f:
+            json.dump(cache, f)
+    except Exception:
+        pass
+
+def ip_check(ips):
+    """Return (verdicts, degraded, elapsed).
+    verdicts: ip -> {"flagged": bool, "proxy": bool, "hosting": bool} or None if unknown.
+    flagged = hosting ONLY (soft rule, 2026-12-09); proxy is kept as a separate field
+    and only demotes within the main pool. Any failure -> all unknown + degraded=True.
+    """
+    t0 = time.monotonic()
+    verdicts = {ip: None for ip in ips}
+    if not CHECK_ENABLED:
+        print("WARN: IP check disabled via VPNGATE_IP_CHECK=0; ranking by Score only",
+              file=sys.stderr)
+        return verdicts, True, 0.0
+    cache = _load_cache()
+    now = time.time()
+    todo = []
+    for ip in ips:
+        ent = cache.get(ip)
+        if ent and now - ent.get("ts", 0) < CACHE_TTL:
+            v = dict(ent["v"])
+            v["flagged"] = bool(v.get("hosting"))  # normalize pre-soft-rule cache entries
+            verdicts[ip] = v
+        else:
+            todo.append(ip)
+    if todo:
+        try:
+            body = json.dumps([{"query": ip} for ip in todo]).encode()
+            req = urllib.request.Request(
+                "http://ip-api.com/batch?fields=query,status,proxy,hosting",
+                data=body, headers={"Content-Type": "application/json"})
+            timeout = max(1.0, min(15.0, CHECK_BUDGET - (time.monotonic() - t0)))
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            for item in data:
+                ip = item.get("query")
+                if ip in verdicts and item.get("status") == "success":
+                    v = {"flagged": bool(item.get("hosting")),
+                         "proxy": bool(item.get("proxy")),
+                         "hosting": bool(item.get("hosting"))}
+                    verdicts[ip] = v
+                    cache[ip] = {"ts": now, "v": v}
+            _save_cache(cache)
+        except Exception as e:
+            print("WARN: IP check failed (%s); ranking by Score only" % e, file=sys.stderr)
+            return {ip: None for ip in ips}, True, time.monotonic() - t0
+    elapsed = time.monotonic() - t0
+    degraded = any(v is None for v in verdicts.values())
+    if degraded:
+        print("WARN: IP check partial (some IPs unknown); unknown IPs rank between "
+              "clean and flagged", file=sys.stderr)
+    return verdicts, degraded, elapsed
+
+verdicts, check_degraded, check_elapsed = ip_check([r["IP"] for (_, _, _, r) in rows])
+
+def _tier(item):
+    """0 clean (proxy&hosting false) -> 1 proxy-only (demoted, stays in main pool)
+    -> 2 unknown (check degraded) -> 3 hosting=true (hard flag, spare tier)."""
+    v = verdicts.get(item[3]["IP"])
+    if v is None:
+        return 2
+    if v["hosting"]:
+        return 3
+    return 1 if v["proxy"] else 0
+
+# Main pool: clean first, then proxy-only, then unknown -- each tier by Score.
+# Hosting-flagged nodes are spares, only topping the pool up to MIN_MAIN.
+ordered = sorted(rows, key=lambda x: (_tier(x), -x[0]))
+main = [x for x in ordered if _tier(x) < 3][:TOP_N]
+spares = []
+if len(main) < MIN_MAIN:
+    flagged_sorted = sorted((x for x in rows if _tier(x) == 3), key=lambda x: -x[0])
+    spares = flagged_sorted[: MIN_MAIN - len(main)]
+rows = main + spares
+spare_ips = {r["IP"] for (_, _, _, r) in spares}
+
+def parse_ovpn(b64):
+    cfg = base64.b64decode(b64).decode("utf-8", errors="replace")
+    def block(tag):
+        m = re.search(r"<%s>\s*(.*?)\s*</%s>" % (tag, tag), cfg, re.S)
+        return m.group(1).strip() if m else None
+    remote = re.search(r"^remote\s+(\S+)\s+(\d+)", cfg, re.M)
+    proto = re.search(r"^proto\s+(\w+)", cfg, re.M)
+    cipher = re.search(r"^cipher\s+(\S+)", cfg, re.M)
+    auth = re.search(r"^auth\s+(\S+)", cfg, re.M)
+    return {
+        "server": remote.group(1) if remote else None,
+        "port": int(remote.group(2)) if remote else 1194,
+        "proto": (proto.group(1).lower() if proto else "tcp"),
+        "cipher": cipher.group(1) if cipher else "AES-128-CBC",
+        "auth": auth.group(1).upper() if auth else "SHA1",
+        "ca": block("ca"), "cert": block("cert"), "key": block("key"),
+    }
+
+def yq(s, indent):
+    pad = " " * indent
+    return "\n".join(pad + l for l in s.splitlines())
+
+proxies = []
+names = []
+report = []
+for i, (score, speed, sess, r) in enumerate(rows, 1):
+    try:
+        o = parse_ovpn(r["OpenVPN_ConfigData_Base64"])
+    except Exception as e:
+        print("skip", r["HostName"], e); continue
+    if not o["server"] or not o["ca"]:
+        print("skip incomplete", r["HostName"]); continue
+    is_spare = r["IP"] in spare_ips
+    name = "JP-%02d-%s%s" % (i, r["HostName"][:18], "·备胎-已标记" if is_spare else "")
+    names.append(name)
+    v = verdicts.get(r["IP"])
+    report.append({"name": name, "host": r["HostName"], "ip": r["IP"], "score": score,
+                   "speed_mbps": round(speed / 1e6), "sessions": sess,
+                   "tier": "spare" if is_spare else "main",
+                   "ip_flagged": (v["flagged"] if v else None),
+                   "ip_check": ({"proxy": v["proxy"], "hosting": v["hosting"]} if v else None),
+                   "server": o["server"], "port": o["port"], "proto": o["proto"]})
+    p = []
+    p.append('  - name: "%s"' % name)
+    p.append("    type: openvpn")
+    p.append("    server: %s" % o["server"])
+    p.append("    port: %d" % o["port"])
+    p.append("    proto: %s" % o["proto"])
+    p.append("    udp: %s" % ("true" if o["proto"] == "udp" else "false"))
+    p.append('    username: "vpn"')
+    p.append('    password: "vpn"')
+    p.append("    cipher: %s" % o["cipher"])
+    p.append("    data-ciphers: [AES-128-GCM, AES-256-GCM, %s]" % o["cipher"])
+    p.append("    data-ciphers-fallback: %s" % o["cipher"])
+    p.append("    auth: %s" % o["auth"])
+    p.append('    comp-lzo: "no"')
+    p.append("    ca: |")
+    p.append(yq(o["ca"], 6))
+    if o["cert"]:
+        p.append("    cert: |")
+        p.append(yq(o["cert"], 6))
+    if o["key"]:
+        p.append("    key: |")
+        p.append(yq(o["key"], 6))
+    proxies.append("\n".join(p))
+
+group_list = "\n".join('      - "%s"' % n for n in names)
+yaml = """mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: false
+
+proxies:
+%s
+
+proxy-groups:
+  - name: "自动切换"
+    type: url-test
+    url: "http://www.gstatic.com/generate_204"
+    interval: 300
+    tolerance: 80
+    lazy: true
+    proxies:
+%s
+  - name: "节点选择"
+    type: select
+    proxies:
+      - "自动切换"
+%s
+
+rules:
+  - MATCH,节点选择
+""" % ("\n".join(proxies), group_list, group_list)
+
+open(OUT_PATH, "w").write(yaml)
+print(json.dumps(report, ensure_ascii=False, indent=1))
+print("nodes:", len(names))
+summary = {
+    "ip_check": {
+        "sources": ["ip-api.com/batch (proxy/hosting)"],  # single source, see header comment
+        "degraded": check_degraded,
+        "candidates_checked": len(verdicts),
+        "flagged_candidates": sum(1 for v in verdicts.values() if v and v["flagged"]),
+        "proxy_candidates": sum(1 for v in verdicts.values() if v and v["proxy"] and not v["hosting"]),
+        "unknown_candidates": sum(1 for v in verdicts.values() if v is None),
+        "elapsed_sec": round(check_elapsed, 2),
+    },
+    "pool": {"main": len(main), "spare_topped_up": len(spares), "total": len(names),
+             "min_main": MIN_MAIN, "top_n": TOP_N},
+}
+print("summary:", json.dumps(summary, ensure_ascii=False))
