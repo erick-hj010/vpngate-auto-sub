@@ -19,18 +19,48 @@ VPN Gate 的节点是志愿者家里的电脑，说关机就关机，手动换�
 
 ## 用法
 
+一条命令跑完「拉清单 → 验 IP → 生成订阅」全链路，无参直接运行就是默认的日本池：
+
 ```
-python3 build_clash.py [国家代码=JP] [输出文件=vpngate-jp.yaml] [主池数量=8] [主池最低线=3]
+python3 build_clash.py
 ```
+
+参数（都有默认值）：
+
+```
+python3 build_clash.py [--country JP] [--out vpngate-jp.yaml] [--top-n 8] [--min-main 3] [--csv 快照文件]
+```
+
+- `--country`：国家代码，默认 `JP`；节点过滤和节点名前缀都跟着它走，换国家改这里就行（如 `--country US` 出美国池、节点名 `US-01-…`）
+- `--out`：输出文件，默认 `vpngate-{国家小写}.yaml`
+- `--top-n`：主池数量，默认 8
+- `--min-main`：主池最低线，默认 3；主池不足这个数时才从机房段备胎里补
+- `--csv`：可选。不给就在线拉 VPN Gate 官方清单；给了就读本地 CSV 快照（离线调试用）。在线拉取失败会直接报错退出，不会拿旧数据冒充——配合下面的熔断，坏刷新永远覆盖不掉上一份好订阅
 
 环境变量：
 
 - `VPNGATE_IP_CHECK=0`：关掉 IP 检测，退回纯评分排序
-- `VPNGATE_IP_CHECK_BUDGET=25`：检测的时间预算（秒），超时自动降级，不拖死刷新
+- `VPNGATE_IP_CHECK_BUDGET=25`：检测的时间预算（秒），超时自动降级，不拖死刷新（旧名 `VPNGATE_CHECK_BUDGET` 仍兼容，新名优先）
 
 生成的订阅导入任意新版 Mihomo 客户端（FlClash、Clash Meta for Android 等）。**内核必须够新**：实测 1.19.19 不认 OpenVPN 出站，1.19.34 正常；导入后节点全红，先升级客户端。
 
-定时刷新就是把脚本挂上 cron，例如每 3 小时跑一次、覆盖同一个文件，再把文件放到一个固定网址上供客户端订阅。
+两道保险：某次刷新拉不到清单、或筛完有效节点为 0，脚本以非零码退出且**不覆盖**已有订阅文件；写入本身也是先写临时文件再原子替换，客户端永远读不到写一半的文件。
+
+## 最后一公里：把 YAML 变成订阅链接
+
+生成的是本地文件，客户端要的是一个固定网址。两种最轻量的托管法：
+
+**法一：自己的服务器上放静态文件。** 把输出文件写到 Web 服务器的静态目录里（nginx / Caddy 都行），比如输出到 `/var/www/sub/vpngate-jp.yaml`，订阅地址就是 `https://你的域名/sub/vpngate-jp.yaml`。路径里带一段随机字符串当口令，别用太好猜的文件名。
+
+**法二：GitHub 托管。** 把生成的 YAML 推到一个仓库（私有仓库更稳妥），订阅地址用 raw 链接：`https://raw.githubusercontent.com/<用户名>/<仓库>/main/vpngate-jp.yaml`；公开仓库还可以套一层 jsDelivr CDN：`https://cdn.jsdelivr.net/gh/<用户名>/<仓库>@main/vpngate-jp.yaml`，国内访问更稳。注意公开仓库等于公开订阅，谁拿到链接谁能用。
+
+定时刷新挂 cron，每 3 小时一轮，日志留痕：
+
+```
+0 */3 * * * cd /opt/vpngate-auto-sub && /usr/bin/python3 build_clash.py --country JP --out /var/www/sub/vpngate-jp.yaml >> /var/log/vpngate.log 2>&1
+```
+
+客户端那边把订阅的自动更新间隔设成 3 小时以内即可，地址一次导入、终身不变。
 
 ## 使用纪律
 
