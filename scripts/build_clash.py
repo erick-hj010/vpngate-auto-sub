@@ -338,6 +338,19 @@ allow-lan: false
 mode: rule
 log-level: info
 ipv6: false
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  ipv6: false
+  enhanced-mode: redir-host
+  nameserver:
+    - https://8.8.8.8/dns-query#自动切换
+    - https://1.1.1.1/dns-query#自动切换
+  proxy-server-nameserver:
+    - 223.5.5.5
+    - 8.8.8.8
+  default-nameserver:
+    - 223.5.5.5
 
 proxies:
 %s

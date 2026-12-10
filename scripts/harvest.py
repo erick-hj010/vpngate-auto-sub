@@ -288,7 +288,7 @@ def build_gateway_config(pref_blocks, backup_blocks, pref_names,
         "    proxy: \"%s\"\n" % (SS_PORT, ss_pw, PIN_PORT, pin_pw, pin_name))
 
     return ("mixed-port: 7890\nallow-lan: false\nmode: rule\n"
-            "log-level: info\nipv6: false\n\nproxies:\n"
+            "log-level: info\nipv6: false\n" + GW_DNS + "\nproxies:\n"
             + "\n".join(pref_blocks + backup_blocks)
             + "\n\nproxy-groups:\n" + "\n".join(groups)
             + "\n\nrules:\n  - MATCH,节点选择\n\n" + listeners)
@@ -343,13 +343,18 @@ def ss_link(name, pw, port):
     return "ss://%s@%s:%d#%s" % (enc, PUBLIC_HOST, port, quote(name))
 
 
+GW_DNS = 'dns:\n  enable: true\n  listen: 127.0.0.1:1053\n  ipv6: false\n  enhanced-mode: redir-host\n  nameserver:\n    - https://8.8.8.8/dns-query#自动切换\n    - https://1.1.1.1/dns-query#自动切换\n  proxy-server-nameserver:\n    - 223.5.5.5\n    - 8.8.8.8\n  default-nameserver:\n    - 223.5.5.5\n'
+
+CL_DNS = 'dns:\n  enable: true\n  ipv6: false\n  enhanced-mode: fake-ip\n  fake-ip-range: 198.18.0.1/16\n  nameserver:\n    - https://8.8.8.8/dns-query#节点选择\n    - https://1.1.1.1/dns-query#节点选择\n  default-nameserver:\n    - 223.5.5.5\n'
+
+
 def write_client_files(ss_pw, pin_pw):
     auto = """mixed-port: 7890
 allow-lan: false
 mode: rule
 log-level: info
 ipv6: false
-proxies:
+""" + CL_DNS + """proxies:
   - name: "%s家宽网关"
     type: ss
     server: %s
