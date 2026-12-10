@@ -2,6 +2,19 @@
 
 把 VPN Gate 的公开志愿者节点，变成能长期用的日本家庭宽带出口：节点池自动筛选、实测存活、自动换班、自动保鲜。出口是日本居民家的宽带，不是机房 IP。本仓库是技能包——给智能体执行，人也能照着做；只含脚本与模板，不含任何节点数据和现成订阅。
 
+## 获取
+
+```bash
+git clone https://github.com/erick-hj010/vpngate-auto-sub.git
+cd vpngate-auto-sub
+```
+
+或者用 skills CLI 装成智能体技能：
+
+```bash
+npx skills add erick-hj010/vpngate-auto-sub
+```
+
 ## 有智能体：一句话
 
 把本仓库链接发给你的智能体（任何品牌，能跑命令、能读写文件即可），说：
