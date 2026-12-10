@@ -318,7 +318,11 @@ def main():
         p.append('    username: "vpn"')
         p.append('    password: "vpn"')
         p.append("    cipher: %s" % o["cipher"])
-        p.append("    data-ciphers: [AES-128-GCM, AES-256-GCM, %s]" % o["cipher"])
+        # Only the node's own declared cipher: Mihomo 1.19.34 uses the
+        # first data-ciphers entry, so listing GCM ahead of a CBC node's
+        # cipher handshakes fine but blackholes all data traffic
+        # (verified 2026-12-10: GCM-first = dial timeout, CBC = works).
+        p.append("    data-ciphers: [%s]" % o["cipher"])
         p.append("    data-ciphers-fallback: %s" % o["cipher"])
         p.append("    auth: %s" % o["auth"])
         p.append('    comp-lzo: "no"')
