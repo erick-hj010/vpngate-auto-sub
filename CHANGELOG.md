@@ -2,6 +2,11 @@
 
 每条写清：改了什么、修的是哪个 bug、怎么验的。新的在上。
 
+## 2026-12-10 · README 补获取方式
+
+- **问题**：README 没写怎么克隆/安装，只有「把链接发给智能体」，手动用户和想装技能的人找不到入口。
+- **修法**：README 加「获取」一节（`git clone` + `npx skills add erick-hj010/vpngate-auto-sub`）；SKILL.md 补 frontmatter（name/description），skills CLI 才能识别。已实测 `npx skills add` 安装成功。
+
 ## 2026-12-10 · 数据面黑洞修复（cipher 顺序）
 
 - **bug**：生成的节点配置把 `data-ciphers` 写成 `[AES-128-GCM, AES-256-GCM, 节点自身cipher]`。Mihomo 1.19.34 按列表第一个 cipher 跑数据面，节点是 AES-128-CBC 时握手能过、数据全黑洞（dial 全部超时），表现就是「池子看着活、实际断线」，钉死入口的生产路径实测（gw-path）也因此长期 FAIL。
