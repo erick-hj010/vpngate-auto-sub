@@ -9,7 +9,7 @@ git clone https://github.com/erick-hj010/vpngate-auto-sub.git
 cd vpngate-auto-sub
 ```
 
-或者用 skills CLI 装成智能体技能：
+或者用 skills CLI 装成智能体技能（一条命令装进你用的那个智能体，Muse、Codex、Gemini CLI、OpenCode、Cursor、Antigravity 等 20 多种都认）：
 
 ```bash
 npx skills add erick-hj010/vpngate-auto-sub
@@ -17,7 +17,7 @@ npx skills add erick-hj010/vpngate-auto-sub
 
 ## 有智能体：一句话
 
-把本仓库链接发给你的智能体（任何品牌，能跑命令、能读写文件即可），说：
+不挑品牌：Muse、Codex、Gemini CLI、OpenCode、Cursor、Antigravity……任何能跑命令、能读写文件的智能体都行。把本仓库链接发给它，说：
 
 > 照 SKILL.md 给我搭日本家宽。
 

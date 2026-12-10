@@ -6,6 +6,7 @@
 
 - **问题**：README 没写怎么克隆/安装，只有「把链接发给智能体」，手动用户和想装技能的人找不到入口。
 - **修法**：README 加「获取」一节（`git clone` + `npx skills add erick-hj010/vpngate-auto-sub`）；SKILL.md 补 frontmatter（name/description），skills CLI 才能识别。已实测 `npx skills add` 安装成功。
+- **定位**：不止 Muse——面向所有智能体。README 明写 Muse / Codex / Gemini CLI / OpenCode / Cursor / Antigravity 等 20 多种都认（skills CLI 实测安装输出即含这些），仓库内无任何单一品牌绑定。
 
 ## 2026-12-10 · 数据面黑洞修复（cipher 顺序）
 
