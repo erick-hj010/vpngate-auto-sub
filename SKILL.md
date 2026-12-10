@@ -127,6 +127,7 @@
 4. 拼三层分组：优选（url-test，入池节点）→ 备胎组（url-test，public-vpn 段＋机房备胎）→ 自动切换（fallback，优选全灭才落备胎）
 5. 钉死节点单独处理：只在判死/下线/生产路径不通时才换人，换人时日志写大写 `PINNED SWITCH: 旧IP -> 新IP, reason: ...`；平时排序变化绝不动它。钉人选要先过一遍 Mihomo 自身的生产路径实测（参考版 openvpn 测活通过、不等于 Mihomo 的 OpenVPN 实现能跑通）
 6. 新配置先过 `mihomo -t` 校验才替换并重启；校验失败或重启后服务没起来，自动回滚旧配置
+7. 安全纪律（别拆）：节点配置来自志愿者提交的公开清单、按不可信输入处理——测活前 `harvest.py` 会剔除能执行命令/改路由/读本地文件的危险指令（`script-security`、`up`、`plugin`、`management` 等），openvpn 调用强制 `--script-security 0`；清单只走 HTTPS 拉取、无明文兜底。自己改脚本时这两条不许去掉，收割器通常以 root 跑 cron
 
 ### 两个入口的分工
 

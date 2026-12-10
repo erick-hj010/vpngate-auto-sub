@@ -97,6 +97,50 @@ def log(msg):
 
 # ---------------- OpenVPN liveness test (reference client) ----------------
 
+# Node configs come from VPN Gate's volunteer-submitted public list, i.e.
+# untrusted input, and this script typically runs as root from cron.
+# A config carrying `script-security 2` + an `up` directive would execute
+# arbitrary commands on the gateway during the liveness test. Strip every
+# directive that can run code, touch the host (routes/DNS/files/process),
+# or read local files before the config reaches the openvpn binary, and
+# force --script-security 0 on the command line as a second belt.
+# Inline blocks (<ca>, <cert>, <key>, <tls-auth>, ...) are kept verbatim;
+# VPN Gate configs always inline their key material.
+_DANGEROUS_DIRECTIVES = frozenset("""
+    script-security up down route-up route-pre-down ipchange learn-address
+    plugin management client-connect client-disconnect auth-user-pass-verify
+    tls-verify log log-append status writepid daemon user group chroot cd
+    config ifconfig-up ifconfig-down route route-gateway redirect-gateway
+    dhcp-option register-dns block-outside-dns service setenv setenv-safe
+    auth-user-pass askpass ca cert key pkcs12 secret tls-auth tls-crypt
+    crl-verify extra-certs dh
+""".split())
+
+
+def sanitize_ovpn_config(cfg_text):
+    out, in_block = [], False
+    for line in cfg_text.splitlines():
+        s = line.strip()
+        if in_block:
+            out.append(line)
+            if s.startswith("</"):
+                in_block = False
+            continue
+        if s.startswith("<") and not s.startswith("</"):
+            in_block = True
+            out.append(line)
+            continue
+        if not s or s.startswith(("#", ";")):
+            out.append(line)
+            continue
+        directive = s.split(None, 1)[0].lstrip("-").lower()
+        if directive in _DANGEROUS_DIRECTIVES or \
+                directive.startswith("management-"):
+            continue
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
 def test_ovpn_config(cfg_text, timeout):
     """Alive = "Initialization Sequence Completed" appears within timeout.
     Dead reasons: AUTH_FAILED / timeout / exit:<error line>.
@@ -107,12 +151,13 @@ def test_ovpn_config(cfg_text, timeout):
         cfg = os.path.join(d, "node.ovpn")
         pwf = os.path.join(d, "pass.txt")
         with open(cfg, "w") as f:
-            f.write(cfg_text)
+            f.write(sanitize_ovpn_config(cfg_text))
         with open(pwf, "w") as f:
             f.write("vpn\nvpn\n")  # VPN Gate's public credentials
         proc = subprocess.Popen(
             ["openvpn", "--config", cfg, "--auth-user-pass", pwf,
-             "--auth-retry", "nointeract", "--route-nopull", "--verb", "3"],
+             "--auth-retry", "nointeract", "--route-nopull",
+             "--script-security", "0", "--verb", "3"],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, errors="replace")
         lines = []
@@ -410,15 +455,18 @@ def mihomo_path_test(r):
         time.sleep(2)
         for _ in range(2):
             try:
+                # HTTPS on purpose: the request travels through the
+                # candidate node itself, and a plain-HTTP echo service
+                # could be spoofed by that node to fake its exit IP.
                 out = subprocess.run(
                     ["curl", "-s", "--max-time", "25", "-x",
                      "http://127.0.0.1:%d" % port,
-                     "http://ip-api.com/json/"],
+                     "https://api.ipify.org"],
                     capture_output=True, text=True, timeout=30)
-                body = out.stdout.replace(" ", "")
-                if ("\"query\":\"%s\"" % r["IP"]) in body:
+                seen = out.stdout.strip()
+                if seen == r["IP"]:
                     return True
-                if "\"status\":\"success\"" in body:
+                if seen:
                     return False
             except Exception:
                 pass

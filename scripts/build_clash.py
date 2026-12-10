@@ -34,11 +34,13 @@ diagnostics go to stderr.
 import argparse, base64, csv, io, re, sys, json, os, time
 import urllib.request, urllib.error
 
-# HTTPS first; some egresses reset TLS to this host (observed 2026-12-09 on the
-# local egress proxy: https times out / empty reply, http returns 200), so fall
-# back to the plain-HTTP endpoint the API also serves. The list is public data.
-API_URLS = ("https://www.vpngate.net/api/iphone/",
-            "http://www.vpngate.net/api/iphone/")
+# HTTPS only, deliberately no plain-HTTP fallback: list contents are not
+# just displayed -- harvest.py feeds node configs to a real openvpn binary
+# and builds gateway configs from them, so a MITM-poisoned list is an
+# attack vector, not a data-quality issue. If your egress cannot reach
+# the HTTPS endpoint, the fetch fails loudly and the previous config
+# stays in place.
+API_URLS = ("https://www.vpngate.net/api/iphone/",)
 FETCH_TIMEOUT = 30          # seconds per attempt, for the online CSV fetch
 CAND_EXTRA = 6              # candidate net = TOP_N + CAND_EXTRA, so demotion has material to work with
 BATCH_MAX = 100             # ip-api /batch hard limit per request
@@ -157,6 +159,10 @@ def ip_check(ips):
             for i in range(0, len(todo), BATCH_MAX):
                 chunk = todo[i:i + BATCH_MAX]
                 body = json.dumps([{"query": ip} for ip in chunk]).encode()
+                # ip-api's free tier is plain HTTP only (HTTPS is a paid
+                # feature). Accepted: verdicts only affect ranking, never
+                # admission to execute anything; a spoofed answer can at
+                # worst mis-rank nodes for one cycle.
                 req = urllib.request.Request(
                     "http://ip-api.com/batch?fields=query,status,proxy,hosting",
                     data=body, headers={"Content-Type": "application/json"})
