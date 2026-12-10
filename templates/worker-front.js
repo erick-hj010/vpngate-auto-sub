@@ -1,0 +1,63 @@
+// vpngate-front：形态四（Worker 前置）用的 Cloudflare Worker。
+// 作用：接受 VLESS over WebSocket 连接，用 cloudflare:sockets 把流量转出去，
+// 让 OpenVPN 握手从 Cloudflare 的境外网络发起，最终出口仍是家宽节点。
+//
+// 部署前把下面的 UUID 换成你自己生成的（任意 UUID 生成器都行），
+// 客户端配置里的 uuid 必须与这里完全一致。不要用仓库里的示例值当生产值。
+import { connect } from 'cloudflare:sockets';
+const UUID = 'REPLACE-WITH-YOUR-OWN-UUID';
+export default {
+  async fetch(request, env, ctx) {
+    if (request.headers.get('Upgrade') !== 'websocket') {
+      return new Response('ok', { status: 200 });
+    }
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+    let writer = null;
+    let chain = Promise.resolve();
+    const cleanup = () => { try { server.close(); } catch (e) {} };
+    server.addEventListener('message', (event) => {
+      // 注意：这里不要加 await。消息处理里一 await，长连接的流转发会被运行时掐掉，
+      // 表现是握手能过、数据不走。转发链用 ctx.waitUntil 注册保活。
+      const buf = new Uint8Array(event.data);
+      if (writer) {
+        const w = writer;
+        chain = chain.then(() => w.write(buf)).catch(() => cleanup());
+        return;
+      }
+      try {
+        const hb = [...buf.slice(1, 17)].map(b => b.toString(16).padStart(2, '0')).join('');
+        const uuid = hb.slice(0, 8) + '-' + hb.slice(8, 12) + '-' + hb.slice(12, 16) + '-' + hb.slice(16, 20) + '-' + hb.slice(20);
+        if (uuid !== UUID) { cleanup(); return; }
+        let idx = 17;
+        const addonLen = buf[idx]; idx += 1 + addonLen;
+        const cmd = buf[idx]; idx += 1;
+        const port = (buf[idx] << 8) | buf[idx + 1]; idx += 2;
+        const atype = buf[idx]; idx += 1;
+        let host = '';
+        if (atype === 1) { host = [...buf.slice(idx, idx + 4)].join('.'); idx += 4; }
+        else if (atype === 2) { const l = buf[idx]; idx += 1; host = new TextDecoder().decode(buf.slice(idx, idx + l)); idx += l; }
+        else if (atype === 3) { const parts = []; for (let i = 0; i < 8; i++) { parts.push(((buf[idx + i * 2] << 8) | buf[idx + i * 2 + 1]).toString(16)); } host = parts.join(':'); idx += 16; }
+        if (cmd !== 1) { cleanup(); return; }
+        const socket = connect({ hostname: host, port: port });
+        const w = socket.writable.getWriter();
+        writer = w;
+        const payload = buf.slice(idx);
+        server.send(new Uint8Array([buf[0], 0]));
+        chain = chain.then(() => w.write(payload)).catch(() => cleanup());
+        const pump = socket.readable.pipeTo(new WritableStream({
+          write(chunk) { try { server.send(chunk); } catch (e) {} },
+          close() { cleanup(); },
+          abort() { cleanup(); }
+        })).catch(() => cleanup());
+        ctx.waitUntil(pump);
+        ctx.waitUntil(chain);
+      } catch (e) { cleanup(); }
+    });
+    server.addEventListener('close', cleanup);
+    server.addEventListener('error', cleanup);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+};
