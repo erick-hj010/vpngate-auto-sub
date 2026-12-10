@@ -6,10 +6,13 @@
 
 用法：
   CF_API_TOKEN=<令牌> CF_ACCOUNT_ID=<账号ID> \
-  python3 scripts/deploy_worker.py [--domain front.example.com] [--name vpngate-front]
+  python3 scripts/deploy_worker.py [--domain front.example.com] [--name vpngate-front] [--uuid <UUID>]
 
-令牌在 Cloudflare 控制台 My Profile → API Tokens 用
-「Edit Cloudflare Workers」模板创建即可。账号 ID 在控制台首页右侧。
+令牌在 Cloudflare 控制台 My Profile → API Tokens 用「Edit Cloudflare Workers」
+模板创建；若还要用 --domain 绑域名，令牌需另带 Zone → Zone → Read
+（模板默认不含，建令牌时在 Zone 权限里手动加一行，或事后编辑令牌补上）。
+账号 ID 在控制台的域名概览页或 Workers 概览页右侧。
+令牌只从环境变量读，不落盘、不打印；部署完成后可在控制台删除或轮换它。
 只依赖 python3 标准库。
 """
 import argparse
@@ -34,7 +37,14 @@ def call(token, method, path, body=None, ctype="application/json"):
         with urllib.request.urlopen(req, timeout=60) as resp:
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
-        return json.loads(e.read().decode())
+        raw = e.read().decode(errors="replace")
+        try:
+            return json.loads(raw)
+        except Exception:
+            return {"success": False,
+                    "errors": [{"message": f"HTTP {e.code}: {raw[:200]}"}]}
+    except Exception as e:
+        return {"success": False, "errors": [{"message": str(e)}]}
 
 
 def upload_script(token, account, name, code_text):
@@ -50,21 +60,38 @@ def upload_script(token, account, name, code_text):
                 body=body, ctype=f"multipart/form-data; boundary={boundary}")
 
 
+def find_zone_id(token, domain):
+    """在账号的 zone 列表里找 domain 的最长后缀匹配（兼容二级公共后缀的免费域名）。"""
+    z = call(token, "GET", "/zones?per_page=100")
+    if not z.get("success"):
+        return None, ("查 zone 列表失败：" + str(z.get("errors")) +
+                      "。多半是令牌缺 Zone → Zone → Read：编辑令牌补上这一项再重跑")
+    best = None
+    for zone in (z.get("result") or []):
+        zn = zone.get("name", "")
+        if domain == zn or domain.endswith("." + zn):
+            if best is None or len(zn) > len(best["name"]):
+                best = zone
+    if best is None:
+        return None, f"账号下没有 {domain} 所属的 zone（域名要先托管在本账号下）"
+    return best["id"], ""
+
+
 def bind_domain(token, account, name, domain):
-    zone_name = ".".join(domain.split(".")[-2:])
-    z = call(token, "GET", f"/zones?name={zone_name}")
-    if not z.get("success") or not z.get("result"):
-        return f"找不到域名 {zone_name} 的 zone（域名要先托管在本账号下）"
-    zone_id = z["result"][0]["id"]
+    zone_id, err = find_zone_id(token, domain)
+    if zone_id is None:
+        return err
     lst = call(token, "GET", f"/accounts/{account}/workers/domains")
     payload = {"hostname": domain, "service": name,
                "environment": "production", "zone_id": zone_id}
     for d in (lst.get("result") or []):
         if d.get("hostname") == domain:
-            r = call(token, "PUT", f"/accounts/{account}/workers/domains/{d['id']}", payload)
-            return "已改绑到本 Worker" if r.get("success") else str(r.get("errors"))
-    r = call(token, "POST", f"/accounts/{account}/workers/domains", payload)
-    return "绑定成功" if r.get("success") else str(r.get("errors"))
+            r = call(token, "PUT",
+                     f"/accounts/{account}/workers/domains/{d['id']}", payload)
+            return "" if r.get("success") else "改绑失败：" + str(r.get("errors"))
+    # 新绑：Custom Domains 端点用 PUT 做幂等 upsert（没有 POST 创建）
+    r = call(token, "PUT", f"/accounts/{account}/workers/domains", payload)
+    return "" if r.get("success") else "绑定失败：" + str(r.get("errors"))
 
 
 def main():
@@ -86,12 +113,24 @@ def main():
         "templates", "worker-front.js")
     code = open(code_path, encoding="utf-8").read()
 
-    my_uuid = args.uuid or str(uuidlib.uuid4())
+    if args.uuid:
+        try:
+            my_uuid = str(uuidlib.UUID(args.uuid))  # 顺带校验格式并统一成小写
+        except Exception:
+            print("--uuid 不是合法 UUID，拒绝部署（避免把坏值写进 Worker 代码）",
+                  file=sys.stderr)
+            return 1
+    else:
+        my_uuid = str(uuidlib.uuid4())
+
     if PLACEHOLDER in code:
         code = code.replace(PLACEHOLDER, my_uuid)
-    elif args.uuid:
-        print("警告：代码里没有占位符，--uuid 未生效，请确认代码里的 UUID 与客户端一致",
+    elif my_uuid not in code:
+        print("代码里没有 UUID 占位符，且 --uuid 给的值也不在代码里。\n"
+              "说明这份代码已经写死了一个 UUID：要么用 --uuid 传入代码里的那个值，"
+              "要么换回带占位符的模板。拒绝部署，避免客户端与 Worker 的 UUID 不一致。",
               file=sys.stderr)
+        return 1
 
     r = upload_script(token, account, args.name, code)
     if not r.get("success"):
@@ -101,7 +140,13 @@ def main():
 
     host = args.domain
     if args.domain:
-        print("绑域名：", bind_domain(token, account, args.name, args.domain))
+        err = bind_domain(token, account, args.name, args.domain)
+        if err:
+            print(err, file=sys.stderr)
+            print("Worker 已部署，但域名没绑上；修好上面的问题后重跑本脚本即可",
+                  file=sys.stderr)
+            return 1
+        print(f"域名 {args.domain} 绑定成功")
     else:
         sub = call(token, "GET", f"/accounts/{account}/workers/subdomain")
         acct_sub = (sub.get("result") or {}).get("subdomain", "<你的子域>")
@@ -122,7 +167,9 @@ def main():
   network: ws
   udp: false
   ws-opts:
-    path: "/" """)
+    path: "/"
+    headers:
+      Host: {host}""")
     return 0
 
 

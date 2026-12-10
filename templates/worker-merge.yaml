@@ -1,0 +1,62 @@
+# 形态四（Worker 前置）完整配置模板
+#
+# 合并方法：
+# 1. 先部署 Worker（scripts/deploy_worker.py），拿到 FRONT 节点片段，
+#    把下面 FRONT 的 <FRONT_HOST> 和 <UUID> 换成脚本打印的值
+# 2. 生成家宽池（只要 TCP 节点，Worker 带不了 UDP）：
+#      python3 scripts/build_clash.py --country JP --tcp-only --out vpngate-jp.yaml
+# 3. 把 vpngate-jp.yaml 里 proxies: 段的节点整块粘到下面「家宽节点粘贴处」，
+#    并给每个节点块末尾补一行：dialer-proxy: "FRONT"
+#    节点名同步补进「家宽出口」组的名单
+# 4. 保鲜：家宽名单过期后重跑第 2 步、重新粘贴合并（生成文件会覆盖，
+#    FRONT 和 dialer-proxy 每次都要重加，这是已知代价）
+#
+# 红线：FRONT 只能被 dialer-proxy 引用，绝不能放进任何测速/选择组。
+# 一旦 FRONT 被测速组选中，出口就变成 Cloudflare 的机房 IP，整条链白搭。
+
+mixed-port: 7890
+mode: rule
+log-level: info
+
+proxies:
+  # ↓↓↓ FRONT：Worker 前置（占位符换成 deploy_worker.py 打印的值）↓↓↓
+  - name: "FRONT"
+    type: vless
+    server: <FRONT_HOST>
+    port: 443
+    uuid: <UUID>
+    tls: true
+    servername: <FRONT_HOST>
+    network: ws
+    udp: false
+    ws-opts:
+      path: "/"
+      headers:
+        Host: <FRONT_HOST>
+
+  # ↓↓↓ 家宽节点粘贴处（每个节点末尾记得加 dialer-proxy: "FRONT"）↓↓↓
+  # 示例形状（粘贴时换成真实节点）：
+  # - name: "JP-01-vpnxxxx"
+  #   type: openvpn
+  #   server: 203.0.113.10
+  #   port: 1571
+  #   proto: tcp
+  #   ...（其余字段照生成文件原样）...
+  #   dialer-proxy: "FRONT"
+
+proxy-groups:
+  - name: "家宽出口"
+    type: url-test
+    url: "http://www.gstatic.com/generate_204"
+    interval: 300
+    proxies:
+      # 把粘贴进来的家宽节点名逐个列在这里（不要写 FRONT）
+      - "JP-01-vpnxxxx"
+  - name: "节点选择"
+    type: select
+    proxies:
+      - "家宽出口"
+      - DIRECT
+
+rules:
+  - MATCH,节点选择

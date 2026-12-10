@@ -18,7 +18,7 @@
 - `scripts/harvest.py`：跑在境外小机上的收割器，每 30 分钟实测全池、养池、换班、管钉死入口（网关形态用）
 - `scripts/deploy_worker.py`：把前置 Worker 推到你自己的 Cloudflare 免费账号并绑域名（Worker 前置形态用，不用服务器）
 
-模板在 `templates/`：机场合并配置、网关配置、Worker 前置代码各一份，占位符都有注释。
+模板在 `templates/`：机场合并配置、网关配置、Worker 前置代码与 Worker 合并配置各一份，占位符都有注释。
 
 ## 纪律（三行版，细则在 SKILL.md）
 

@@ -225,6 +225,8 @@ def main():
                          "(default: 3)")
     ap.add_argument("--csv", default=None,
                     help="local VPN Gate CSV snapshot to read instead of fetching online")
+    ap.add_argument("--tcp-only", action="store_true",
+                    help="drop proto: udp nodes (needed when the dialer front cannot carry UDP, e.g. form 4 Worker front)")
     args = ap.parse_args()
 
     country = args.country.upper()
@@ -244,6 +246,17 @@ def main():
     picked_pub = pub[:min(6, cand_n)]
     rows = picked_pub + oth[:cand_n - len(picked_pub)]
     rows.sort(key=lambda x: -x[0])
+
+    if args.tcp_only:
+        kept = []
+        for item in rows:
+            try:
+                if parse_ovpn(item[3]["OpenVPN_ConfigData_Base64"])["proto"] == "udp":
+                    continue
+            except Exception:
+                pass
+            kept.append(item)
+        rows = kept
 
     verdicts, check_degraded, check_elapsed = ip_check([r["IP"] for (_, _, _, r) in rows])
 
