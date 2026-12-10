@@ -1,0 +1,115 @@
+# ============================================================
+# 机场合并模板（形态一：已有机场订阅时用）
+# ------------------------------------------------------------
+# 链路：手机 → 你的机场节点（前置）→ 日本家宽节点 → 网站
+# OpenVPN 握手从机场的境外落点发起，不受国内直连干扰；
+# 网站看到的出口 IP 是家宽节点的，不是机场的。
+#
+# 要填的占位符：
+#   <AIRPORT_SUB_URL>   你自己的机场订阅链接（http/https 开头）
+#   proxies 里的家宽节点块：用 scripts/build_clash.py 生成的
+#     vpngate-jp.yaml 里 proxies: 段的节点整块粘贴进来，
+#     每个节点块末尾加一行：dialer-proxy: "前置"
+#     （下面两个示例块已经加好，照样子补齐即可）
+#
+# 三个组的关系：
+#   前置     = 机场节点（订阅自动更新，永远新鲜）
+#   家宽出口 = 静态家宽节点组（靠冗余扛衰减，死一个自动换下一个）
+#   总出口   = 家宽优先；家宽全灭时自动落回机场直连，不断网
+# ============================================================
+
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: false
+
+proxy-providers:
+  airport:
+    type: http
+    url: "<AIRPORT_SUB_URL>"
+    interval: 86400
+    path: ./airport.yaml
+    health-check:
+      enable: true
+      url: "http://www.gstatic.com/generate_204"
+      interval: 300
+
+proxies:
+  # ---- 家宽节点（静态写入，来自 build_clash.py 的产出） ----
+  - name: "JP-vpn000000000"
+    type: openvpn
+    server: 203.0.113.10
+    port: 1194
+    proto: udp
+    udp: true
+    username: "vpn"
+    password: "vpn"
+    cipher: AES-128-CBC
+    data-ciphers: [AES-128-GCM, AES-256-GCM, AES-128-CBC]
+    data-ciphers-fallback: AES-128-CBC
+    auth: SHA1
+    comp-lzo: "no"
+    ca: |
+      -----BEGIN CERTIFICATE-----
+      <节点证书 PEM 内容，粘贴 build_clash.py 产出的整块>
+      -----END CERTIFICATE-----
+    dialer-proxy: "前置"
+  - name: "JP-vpn111111111"
+    type: openvpn
+    server: 203.0.113.11
+    port: 1195
+    proto: udp
+    udp: true
+    username: "vpn"
+    password: "vpn"
+    cipher: AES-128-CBC
+    data-ciphers: [AES-128-GCM, AES-256-GCM, AES-128-CBC]
+    data-ciphers-fallback: AES-128-CBC
+    auth: SHA1
+    comp-lzo: "no"
+    ca: |
+      -----BEGIN CERTIFICATE-----
+      <节点证书 PEM 内容，粘贴 build_clash.py 产出的整块>
+      -----END CERTIFICATE-----
+    dialer-proxy: "前置"
+  # 家宽节点尽量多放：8 个起步，多多益善，冗余就是可用时长。
+
+proxy-groups:
+  # 前置：机场节点组，订阅由客户端自动定时拉取更新
+  - name: "前置"
+    type: url-test
+    url: "http://www.gstatic.com/generate_204"
+    interval: 300
+    tolerance: 80
+    lazy: true
+    use:
+      - airport
+  # 家宽出口：静态家宽节点，自动测速选活的
+  - name: "家宽出口"
+    type: url-test
+    url: "http://www.gstatic.com/generate_204"
+    interval: 300
+    tolerance: 80
+    lazy: true
+    proxies:
+      - "JP-vpn000000000"
+      - "JP-vpn111111111"
+  # 总出口：家宽优先，全灭降级机场直连
+  - name: "总出口"
+    type: fallback
+    url: "http://www.gstatic.com/generate_204"
+    interval: 300
+    lazy: true
+    proxies:
+      - "家宽出口"
+      - "前置"
+  - name: "节点选择"
+    type: select
+    proxies:
+      - "总出口"
+      - "家宽出口"
+      - "前置"
+
+rules:
+  - MATCH,节点选择

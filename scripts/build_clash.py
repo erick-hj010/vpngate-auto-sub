@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Part of the vpngate-home skill package -- see ../SKILL.md for the full playbook.
 """Build a Mihomo (Clash) config from the VPN Gate node list: per-country pool +
 url-test auto-switch group.
 

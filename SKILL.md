@@ -1,0 +1,199 @@
+# vpngate-home：日本家宽技能包
+
+一句话：把 VPN Gate 的公开志愿者节点，变成一份能长期用的日本家庭宽带出口——节点池自动筛选、自动换班、自动保鲜，出口 IP 是日本居民家的宽带，不是机房。
+
+本文件写给执行者：任何有 shell、文件读写和网络访问能力的智能体都能照此执行；人也可以照着手动做。默认只做日本（JP）。
+
+## 先懂这几件事
+
+- **VPN Gate** 是筑波大学的公开学术项目，收集全球志愿者共享出来的自家宽带节点，清单公开、免费。节点是志愿者家里的电脑，说关机就关机——单个节点不可靠，只能靠池子：多备节点、自动测活、死了自动换。
+- **OpenVPN** 是这些节点的一种接头方式（节点还支持 SSTP、L2TP，但 Clash/Mihomo 工具链只认 OpenVPN 这一种）。它的握手特征明显，从中国大陆直连会被干扰：节点在国内裸连基本全灭，这是预期现象，不是配置错误。解决办法是让握手从境外发起（形态一、形态二），或人本来就在海外（形态三）。
+- **客户端内核必须够新**：Mihomo ≥ 1.19.34 才认 OpenVPN 出站；1.19.19 不认，表现为导入后节点全红。Clash Meta for Android 2.11.37 的内置内核偏旧，同样不认；FlClash 最新版内置 1.19.34，可用。
+- **public-vpn 段**（清单里 HostName 以 `public-vpn` 开头的节点）是筑波大学的公共中继：一个 IP 挂着上万用户，各家风控库重点标记。它只能当备胎，不能当主力出口。
+- **IP 排位口径**（`scripts/build_clash.py` 内置）：候选节点先用 ip-api.com 的 proxy/hosting 字段验一遍，分四档——干净 → proxy-only（被认出是 VPN 出口，只降排位不除名）→ 未知 → hosting=true（机房段，硬标记，只在主池凑不够最低数时当备胎补入）。硬剔除只认机房段：一刀切剔除 proxy 标记，池子会空。
+- **出口质量的上限**：志愿者节点里，非公共段、实测存活、非机房段的只是少数（日本一轮 30 多个候选里通常只有 8 个上下能入池）。池子薄是这个免费来源的固有属性，靠收割养池（累计判活次数）慢慢变厚。
+
+## 第 0 步：盘点资产，选形态
+
+先问清使用者手里有什么，按下表选形态，不要跳步：
+
+| 使用者情况 | 形态 | 一句话原理 |
+|---|---|---|
+| 已有机场订阅（任何能用的境外节点） | 形态一：机场合并 | 机场当过路门房负责出境，家宽当最终出口 |
+| 有一台境外 Linux 小机（自己的/租的/免费领的） | 形态二：网关 | 池子和换班全在机器上跑，手机只连一个普通入口 |
+| 人在海外 | 形态三：直连订阅 | 无干扰，订阅导入即用 |
+| 什么都没有 | 先领机器，再走形态二 | 见下方「领一台免费机」 |
+
+### 领一台免费机（什么都没有时）
+
+免绑卡的免费境外机长期存在：免费容器、免费 VPS、云厂商免费档都算。领到后先过验机清单，不合格当场换一台，不要凑合：
+
+**验机清单（跳板要求）**
+
+- [ ] 机器在境外（这是全部意义所在）
+- [ ] 出站放得开：能连上 VPN Gate 节点（端口五花八门、多为高位端口，含 UDP/TCP），能拉清单。很多免费机只放行几个常用端口——这种直接淘汰，是免费机最常见的死法
+- [ ] 入站至少一个公网端口：手机要连得进来；云厂商记得在安全组放行；只有端口映射的 NAT 小机也行，用映射出来的端口；实在没端口，用 Cloudflare 命名隧道（需要使用者有 Cloudflare 账号和一个能改解析的域名，免费域名可以）借门
+- [ ] Linux（Ubuntu/Debian 均可）＋ root 或 sudo
+- [ ] 内存 512MB 以上即可；CPU 一核；硬盘可忽略
+- [ ] 能常驻不休眠：闲置就停、到期回收的免费机只适合练手
+- [ ] 流量够用：全部上网流量都从它过，免费机流量包小的话看视频烧得快
+
+注意：**跳板自己的 IP 干不干净无所谓**。它只是门房，最终出口是志愿者的家宽，风控看到的是家宽的 IP。再脏的免费机 IP 都能当跳板。
+
+## 形态一：机场合并（有机场订阅）
+
+链路：手机 → 机场节点（前置）→ 家宽节点 → 网站。机场订阅负责「新鲜」，家宽组负责「纯」，全灭时自动降级。
+
+1. 生成家宽池（在任意能联网的机器上）：
+   ```bash
+   python3 scripts/build_clash.py --country JP --out vpngate-jp.yaml
+   ```
+2. 打开 `templates/airport-merge.yaml`，填两处：
+   - `proxy-providers.airport.url` 填使用者自己的机场订阅链接
+   - 把第 1 步产出的 `vpngate-jp.yaml` 里 `proxies:` 段的节点整块粘贴到模板的 `proxies:` 段，每个节点块末尾加一行 `dialer-proxy: "前置"`；节点名同步补进「家宽出口」组的名单。节点尽量多放（默认产出 8 个），冗余就是可用时长
+3. 把合并后的文件作为一份配置导入客户端（FlClash 等，内核 ≥ 1.19.34），选中「节点选择 → 总出口」
+4. 验证：开 ip 查询页，出口应为日本住宅运营商（如 SoftBank、KDDI 等家庭宽带段），不是机场节点的机房 IP
+5. 保鲜：机场部分由客户端按 provider 的 interval 自动拉取；家宽静态名单有半衰期（约一到两周，取决于池子厚度），过期后重跑第 1–2 步覆盖即可。不想手动重做，就把这件事挂成自己的定时任务（每 3–7 天重跑生成＋合并＋推送到使用者的托管地址）
+
+纪律提醒：这种形态没有钉死入口。注册、登录类怕中途换 IP 的活，开工前在「家宽出口」组里手动选定一个节点，全程不换，做完再放回自动。
+
+## 形态二：网关（有境外小机）
+
+链路：手机 → 普通 SS 入口 → 小机上的 Mihomo → 收割池里的家宽节点 → 网站。更新全在机器内部发生，手机端配置永远不变。
+
+### 部署步骤（在小机上以 root 执行）
+
+1. 验机：过一遍第 0 步的验机清单
+2. 装依赖：
+   ```bash
+   apt-get update && apt-get install -y python3 openvpn curl flock
+   ```
+3. 装 Mihomo ≥ 1.19.34（版本是硬线，低了不认 OpenVPN 出站）：
+   ```bash
+   # 到 https://github.com/MetaCubeX/mihomo/releases 取对应架构的二进制，
+   # 解压后放到 /opt/vpngate-gw/mihomo 并 chmod +x，用 --version 核对版本
+   ```
+4. 放脚本并建服务：
+   ```bash
+   mkdir -p /opt/vpngate-gw
+   cp scripts/build_clash.py scripts/harvest.py /opt/vpngate-gw/
+   cat > /etc/systemd/system/vpngate-gw.service <<'EOF'
+   [Unit]
+   Description=vpngate gateway
+   After=network.target
+   [Service]
+   ExecStart=/opt/vpngate-gw/mihomo -d /opt/vpngate-gw -f /opt/vpngate-gw/config.yaml
+   Restart=always
+   [Install]
+   WantedBy=multi-user.target
+   EOF
+   systemctl daemon-reload && systemctl enable vpngate-gw
+   ```
+   没有 systemd 的环境：跳过本步，收割时加 `--no-restart`，用自己的进程管理方式拉起 Mihomo。
+5. 首跑收割（生成池子、两个入口的密码、客户端文件）：
+   ```bash
+   cd /opt/vpngate-gw
+   python3 harvest.py --dir /opt/vpngate-gw \
+     --mihomo /opt/vpngate-gw/mihomo --service vpngate-gw \
+     --public-host <这台机器的公网 IP 或域名> \
+     --ss-port 443 --pin-port 2053
+   ```
+   - 两个入口的密码首跑时随机生成、打印一次，并存进 `sspass.txt` / `sspass-pinned.txt`（0600）。把打印出来的两条 `ss://` 链接交给使用者
+   - `--public-host` 不填，客户端文件里会留占位符，交付前必须补
+6. 放行端口：在云厂商安全组/防火墙放行 `--ss-port` 与 `--pin-port` 两个 TCP 端口（入方向）。只放行机器内部防火墙不够，云安全组是另一道门
+7. 挂保鲜 cron（每 30 分钟收割一轮）：
+   ```bash
+   cat > /etc/cron.d/vpngate-harvest <<'EOF'
+   */30 * * * * root flock -n /run/vpngate-harvest.lock /usr/bin/python3 /opt/vpngate-gw/harvest.py --dir /opt/vpngate-gw --mihomo /opt/vpngate-gw/mihomo --service vpngate-gw --public-host <公网 IP 或域名> >> /opt/vpngate-gw/harvest.log 2>&1
+   EOF
+   ```
+8. 交付验证（缺一不可）：
+   - `systemctl is-active vpngate-gw` 为 active
+   - 从另一台机器经自动池入口查出口：应为日本住宅运营商 IP
+   - 经钉死入口连查两次：出口 IP 两次完全一致，且等于 `harvest_state.json` 里 `pinned.ip`
+
+### 收割逻辑（harvest.py 每轮做的事）
+
+1. 拉全量清单，取本国全部非 public-vpn 节点为候选
+2. 逐个用真 OpenVPN 实测存活（并发，单个 25 秒超时）＋ ip-api 验 hosting/proxy
+3. 入池条件：实测存活且 hosting=false；proxy=false 优先，其次按累计判活次数（state 文件累积）排序——池子是养出来的，老节点越测越靠前
+4. 拼三层分组：优选（url-test，入池节点）→ 备胎组（url-test，public-vpn 段＋机房备胎）→ 自动切换（fallback，优选全灭才落备胎）
+5. 钉死节点单独处理：只在判死/下线/生产路径不通时才换人，换人时日志写大写 `PINNED SWITCH: 旧IP -> 新IP, reason: ...`；平时排序变化绝不动它。钉人选要先过一遍 Mihomo 自身的生产路径实测（参考版 openvpn 测活通过、不等于 Mihomo 的 OpenVPN 实现能跑通）
+6. 新配置先过 `mihomo -t` 校验才替换并重启；校验失败或重启后服务没起来，自动回滚旧配置
+
+### 两个入口的分工
+
+- **自动池入口**（`client.yaml` / 日志里的 auto pool 链接）：日常侦察、比价、看地区内容。节点自动换班，IP 会漂移
+- **钉死入口**（`client-pinned.yaml` / pinned 链接）：注册、登录、走验证专用。它直指单个节点、不经任何分组——目标节点死了就直接断网，绝不自动跳 IP。断了就是信号：停手，等下一轮收割确认换钉后再继续
+
+## 形态三：直连订阅（人在海外）
+
+1. 生成订阅文件：
+   ```bash
+   python3 scripts/build_clash.py --country JP --out vpngate-jp.yaml
+   ```
+2. 把文件变成固定链接（任选其一）：
+   - **自己的服务器放静态文件**：输出到 Web 静态目录（如 nginx/Caddy 的站点目录），路径里带一段随机字符串当口令。订阅地址 = `https://你的域名/<随机路径>/vpngate-jp.yaml`
+   - **GitHub 托管（只限公开仓库）**：把 YAML 推到公开仓库，订阅地址用 raw 链接 `https://raw.githubusercontent.com/<用户名>/<仓库>/main/vpngate-jp.yaml`，可套 jsDelivr CDN `https://cdn.jsdelivr.net/gh/<用户名>/<仓库>@main/vpngate-jp.yaml`。私有仓库的 raw 链接带临时令牌，会过期，不能当长期订阅地址。公开仓库等于公开订阅，谁拿到链接谁能用；不想公开的用 Secret Gist（地址是一长串不可猜字符串）或回到服务器托管
+3. 挂定时刷新（每 3 小时一轮，覆盖同一地址）：
+   ```bash
+   0 */3 * * * cd /opt/vpngate-auto-sub && /usr/bin/python3 scripts/build_clash.py --country JP --out <托管路径>/vpngate-jp.yaml >> /var/log/vpngate.log 2>&1
+   ```
+   脚本自带熔断：拉不到清单或筛完有效节点为 0 时非零退出且不覆盖旧文件，坏刷新盖不掉好订阅
+4. 客户端导入订阅链接，把订阅自动更新间隔设为 3 小时以内。地址一次导入、终身不变
+
+## 保鲜机制总览
+
+| 形态 | 谁在更新 | 更新什么 | 使用者要做什么 |
+|---|---|---|---|
+| 一（机场合并） | 客户端自动拉机场部分；家宽部分靠冗余＋定期重生成 | 机场名单（自动）、家宽静态名单（半衰期约 1–2 周） | 基本不管；家宽名单过期时重跑一次生成合并（或交给智能体挂定时） |
+| 二（网关） | 机器上的收割 cron，每 30 分钟 | 整池实测、换班、换钉判定、配置热替换 | 什么都不用管，手机端配置不变 |
+| 三（直连订阅） | 生成机上的 cron，每 3 小时 | 订阅文件覆盖同一托管地址 | 客户端开自动更新即可 |
+
+## 交付纪律（原样传达给使用者，不要删改）
+
+- 注册、登录、走验证：用钉死入口（形态二），或开工前在节点组里手动钉死一个节点（形态一、三），全程不换，做完再放回自动
+- 钉死的语义是 fail-closed：目标节点死了就断网，这是设计如此，不是故障；绝不允许为了「不断线」把钉死入口改成自动跳 IP
+- 重要账号、密码、支付：永远不走这条线。节点是陌生人家的电脑，这条线只配侦察、比价、地区情报、注册前线这类短活
+- public-vpn 段只当备胎：它的 IP 被上万人共用、被风控库重点标记，自动池落到备胎组时，出口质量按最差预期算
+- 出身干净不等于前科清白：同一日本 IP，不同检测站能给出从「极度纯净」到中风险的完全不同的分。别拿池子里的 IP 当长期身份
+- 每个节点只用 VPN Gate 的公开账号（vpn/vpn）连接，不收集、不保存任何节点方的凭据
+
+## 故障速查
+
+| 现象 | 先查什么 |
+|---|---|
+| 导入后节点全红/全部超时 | 客户端内核版本。低于 Mihomo 1.19.34 不认 OpenVPN 出站，升级客户端（或换 FlClash 最新版）再试，不要先怀疑节点 |
+| 在国内直连订阅全灭 | 预期现象：OpenVPN 握手被干扰。改走形态一（挂前置）或形态二（网关），不是配置写错了 |
+| 网关手机连不上，但机器上服务正常 | 云安全组是否放行了两个入口端口（入方向 TCP）。机器内防火墙和云安全组是两道门，缺一不可 |
+| 自动池能用、钉死入口不通 | 看 `harvest.log` 最近一轮：钉死节点可能刚被判死、正在换钉（日志有 `PINNED SWITCH` 行）。等一轮收割（≤30 分钟）再连；查 `harvest_state.json` 的 `pinned.ip` 与出口是否一致 |
+| 池子越来越薄、优选经常落备胎 | 免费池的固有波动。查 `harvest.log` 的 alive/admitted 计数：候选 30 多个、实测活 10 个上下、入池 8 个上下属正常区间；连续多轮入池为个位数低位，才需要考虑换时段或放宽 `--top-n` |
+| 出口 IP 不是日本/不是住宅段 | 形态一先查 `dialer-proxy` 是否每个家宽节点都加了、以及「总出口」是否选中；形态二查当前是否落到了备胎组 |
+| 刷新后订阅变空/配置没了 | 脚本有熔断，正常情况下不会发生；先看日志里是 fetch 失败还是 0 节点退出，旧文件应仍在原地 |
+
+## 附：脚本速查
+
+**scripts/build_clash.py**——订阅生成器（形态一、三用，形态二的备胎层也由它产出）
+
+```
+python3 scripts/build_clash.py [--country JP] [--out vpngate-jp.yaml] [--top-n 8] [--min-main 3] [--csv 快照文件]
+```
+
+- `--country` 国家代码，默认 JP；`--top-n` 主池数量，默认 8；`--min-main` 主池最低线，默认 3，机房备胎只补到这条线；`--csv` 读本地清单快照（离线调试），不给则在线拉官方清单，拉取失败直接报错退出
+- 环境变量：`VPNGATE_IP_CHECK=0` 关掉 IP 检测退回纯评分排序；`VPNGATE_IP_CHECK_BUDGET` 检测时间预算秒数，默认 25。检测结果本地缓存 6 小时
+- 输出：stdout 只给一行 JSON 摘要，其余诊断走 stderr；写文件先写临时文件再原子替换
+
+**scripts/harvest.py**——网关收割器（形态二用，跑在网关机上）
+
+```
+python3 scripts/harvest.py --dir <工作目录> --mihomo <mihomo 二进制路径> \
+  --service <systemd 服务名> --public-host <公网 IP 或域名> \
+  [--country JP] [--ss-port 443] [--pin-port 2053] [--top-n 8] \
+  [--concurrency 4] [--test-timeout 25] [--ss-password <密码>] \
+  [--pin-password <密码>] [--no-restart]
+```
+
+- 工作目录里维护：`config.yaml`（生产配置）、`harvest_state.json`（判活账本＋钉死记录）、`harvest.log`、`sspass.txt` / `sspass-pinned.txt`（密码，0600）、`client.yaml` / `client-pinned.yaml`（交付给使用者的客户端配置）
+- 密码不给参数时：有文件读文件，没有就随机生成、打印一次并存文件
+- `--no-restart`：只校验＋换配置，不动服务（非 systemd 环境用）
+- 依赖：python3、openvpn 二进制、Mihomo ≥ 1.19.34、curl（生产路径实测用）

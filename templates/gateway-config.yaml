@@ -1,0 +1,124 @@
+# ============================================================
+# 网关配置模板（形态二：境外小机网关）
+# ------------------------------------------------------------
+# 这是 harvest.py 每轮自动生成的 config.yaml 的结构样本。
+# 正常使用时不需要手写这份文件：harvest.py 会按这个结构整份重建。
+# 手动部署、排障对照、理解结构时用它。
+#
+# 占位符（全部要替换成真实值）：
+#   <SS_PASSWORD>       自动池入口的 Shadowsocks 密码（自设随机串）
+#   <PIN_PASSWORD>      钉死入口的 Shadowsocks 密码（与上面不同）
+#   <PINNED_NODE_NAME>  钉死节点的名字，必须与 proxies 里某个节点名一字不差
+#   proxies 里的节点块   由脚本从 VPN Gate 清单生成，证书块是真实 PEM 内容
+# ============================================================
+
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: false
+
+proxies:
+  # ---- 优选层：收割实测存活、hosting=false 的志愿者节点（示例结构） ----
+  - name: "JP-vpn000000000"
+    type: openvpn
+    server: 203.0.113.10
+    port: 1194
+    proto: udp
+    udp: true
+    username: "vpn"
+    password: "vpn"
+    cipher: AES-128-CBC
+    data-ciphers: [AES-128-GCM, AES-256-GCM, AES-128-CBC]
+    data-ciphers-fallback: AES-128-CBC
+    auth: SHA1
+    comp-lzo: "no"
+    ca: |
+      -----BEGIN CERTIFICATE-----
+      <节点证书 PEM 内容，由脚本生成，不要手填>
+      -----END CERTIFICATE-----
+    cert: |
+      -----BEGIN CERTIFICATE-----
+      <节点证书 PEM 内容，由脚本生成，不要手填>
+      -----END CERTIFICATE-----
+    key: |
+      -----BEGIN PRIVATE KEY-----
+      <节点私钥 PEM 内容，由脚本生成，不要手填>
+      -----END PRIVATE KEY-----
+
+  # ---- 备胎层：public-vpn 段节点（示例结构，字段同上） ----
+  - name: "JP-02-public-vpn-000"
+    type: openvpn
+    server: 198.51.100.20
+    port: 443
+    proto: tcp
+    udp: false
+    username: "vpn"
+    password: "vpn"
+    cipher: AES-128-CBC
+    data-ciphers: [AES-128-GCM, AES-256-GCM, AES-128-CBC]
+    data-ciphers-fallback: AES-128-CBC
+    auth: SHA1
+    comp-lzo: "no"
+    ca: |
+      -----BEGIN CERTIFICATE-----
+      <节点证书 PEM 内容，由脚本生成，不要手填>
+      -----END CERTIFICATE-----
+
+proxy-groups:
+  # 优选：收割入池节点，自动测速选最快活节点
+  - name: "优选"
+    type: url-test
+    url: "http://www.gstatic.com/generate_204"
+    interval: 300
+    tolerance: 80
+    lazy: true
+    proxies:
+      - "JP-vpn000000000"
+  # 备胎：public-vpn 段，只在优选全灭时才轮到
+  - name: "备胎组"
+    type: url-test
+    url: "http://www.gstatic.com/generate_204"
+    interval: 300
+    tolerance: 80
+    lazy: true
+    proxies:
+      - "JP-02-public-vpn-000"
+  # 自动切换：优选优先，优选全灭才落备胎
+  - name: "自动切换"
+    type: fallback
+    url: "http://www.gstatic.com/generate_204"
+    interval: 300
+    lazy: true
+    proxies:
+      - "优选"
+      - "备胎组"
+  # 节点选择：手动钉节点也在这里
+  - name: "节点选择"
+    type: select
+    proxies:
+      - "自动切换"
+      - "JP-vpn000000000"
+      - "JP-02-public-vpn-000"
+
+rules:
+  - MATCH,节点选择
+
+listeners:
+  # 自动池入口：手机连这个，出口在优选/备胎之间自动换班
+  - name: gw-ss
+    type: shadowsocks
+    port: 443
+    cipher: chacha20-ietf-poly1305
+    password: "<SS_PASSWORD>"
+    udp: false
+    proxy: "自动切换"
+  # 钉死入口：proxy 直指单个节点、不经任何分组。
+  # 目标节点死了，这个入口直接断网，绝不自动跳到别的 IP（fail-closed）。
+  - name: pinned-ss
+    type: shadowsocks
+    port: 2053
+    cipher: chacha20-ietf-poly1305
+    password: "<PIN_PASSWORD>"
+    udp: false
+    proxy: "<PINNED_NODE_NAME>"
