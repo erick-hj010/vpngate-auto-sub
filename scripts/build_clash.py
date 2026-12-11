@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Part of the vpngate-home skill package -- see ../SKILL.md for the full playbook.
-"""Build a Mihomo (Clash) config from the VPN Gate node list: per-country pool +
-url-test auto-switch group.
+"""Build a Mihomo (Clash) config from the VPN Gate node list: per-country pools +
+url-test auto-switch groups. Default JP+KR dual pool (v0.4.0); --country takes a
+comma list (JP,KR main; RU,TH thin spare pools).
 
 Pipeline: fetch CSV (online from the VPN Gate API, or a local snapshot via --csv)
 -> filter by --country -> Score pre-rank (wider candidate net) -> fast IP reputation
@@ -247,30 +248,8 @@ def safe_token(s):
     return bool(s) and bool(_TOKEN_RE.match(str(s)))
 
 
-def main():
-    ap = argparse.ArgumentParser(
-        description="Build a Mihomo subscription from the VPN Gate node list.")
-    ap.add_argument("--country", default="JP",
-                    help="country code to build the pool for (default: JP)")
-    ap.add_argument("--out", default=None,
-                    help="output YAML path (default: vpngate-{country}.yaml)")
-    ap.add_argument("--top-n", type=int, default=8,
-                    help="main pool size (default: 8)")
-    ap.add_argument("--min-main", type=int, default=3,
-                    help="main pool floor; hosting-flagged spares only top up to this "
-                         "(default: 3)")
-    ap.add_argument("--csv", default=None,
-                    help="local VPN Gate CSV snapshot to read instead of fetching online")
-    ap.add_argument("--tcp-only", action="store_true",
-                    help="drop proto: udp nodes (needed when the dialer front cannot carry UDP, e.g. form 4 Worker front)")
-    args = ap.parse_args()
-
-    country = args.country.upper()
-    top_n = args.top_n
-    min_main = args.min_main
-    out_path = args.out or "vpngate-%s.yaml" % country.lower()
-
-    raw = fetch_csv_text(args.csv)
+def build_country_pool(raw, country, top_n, min_main, tcp_only):
+    """One country's pool: (proxy_blocks, names, report, verdicts, degraded, elapsed)."""
     rows = parse_rows(raw, country)
     pub = [x for x in rows if x[3]["HostName"].startswith("public-vpn")]
     oth = [x for x in rows if not x[3]["HostName"].startswith("public-vpn")]
@@ -283,7 +262,7 @@ def main():
     rows = picked_pub + oth[:cand_n - len(picked_pub)]
     rows.sort(key=lambda x: -x[0])
 
-    if args.tcp_only:
+    if tcp_only:
         kept = []
         for item in rows:
             try:
@@ -370,13 +349,113 @@ def main():
             p.append(yq(o["key"], 6))
         proxies.append("\n".join(p))
 
-    # Empty-pool fuse: never overwrite a good subscription with an empty one.
     if not names:
-        print("ERROR: no usable %s nodes in this run; keeping previous %s untouched"
-              % (country, out_path), file=sys.stderr)
-        sys.exit(1)
+        print("WARN: no usable %s nodes in this run" % country, file=sys.stderr)
 
-    group_list = "\n".join('      - "%s"' % n for n in names)
+    return proxies, names, report, verdicts, check_degraded, check_elapsed
+
+
+def parse_countries(spec):
+    out = []
+    for c in str(spec).split(","):
+        c = c.strip().upper()
+        if c and c not in out:
+            out.append(c)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Build a Mihomo subscription from the VPN Gate node list.")
+    ap.add_argument("--country", default="JP,KR",
+                    help="country code(s), comma-separated (default: JP,KR dual pool; "
+                         "RU/TH are thin spare pools; single code = legacy single pool)")
+    ap.add_argument("--out", default=None,
+                    help="output YAML path (default: vpngate-{countries}.yaml)")
+    ap.add_argument("--top-n", type=int, default=8,
+                    help="main pool size per country (default: 8)")
+    ap.add_argument("--min-main", type=int, default=3,
+                    help="main pool floor per country; hosting-flagged spares only "
+                         "top up to this (default: 3)")
+    ap.add_argument("--csv", default=None,
+                    help="local VPN Gate CSV snapshot to read instead of fetching online")
+    ap.add_argument("--tcp-only", action="store_true",
+                    help="drop proto: udp nodes (needed when the dialer front cannot carry UDP, e.g. form 4 Worker front)")
+    args = ap.parse_args()
+
+    countries = parse_countries(args.country)
+    if not countries:
+        print("ERROR: no country given", file=sys.stderr); return 1
+    out_path = args.out or "vpngate-%s.yaml" % "-".join(c.lower() for c in countries)
+
+    raw = fetch_csv_text(args.csv)
+    all_proxies, all_names, all_report = [], [], []
+    per_country = {}
+    verdicts_all, degraded_any, elapsed_total = {}, False, 0.0
+    for country in countries:
+        proxies, names, report, verdicts, degraded, elapsed = build_country_pool(
+            raw, country, args.top_n, args.min_main, args.tcp_only)
+        per_country[country] = names
+        all_proxies += proxies; all_names += names; all_report += report
+        verdicts_all.update(verdicts)
+        degraded_any = degraded_any or degraded
+        elapsed_total += elapsed
+        print("country %s: %d nodes" % (country, len(names)), file=sys.stderr)
+
+    # Empty-pool fuse: never overwrite a good subscription with an empty one.
+    # A single empty country in a multi-pool run degrades to the rest, loudly.
+    if not all_names:
+        print("ERROR: no usable nodes for %s; keeping previous %s untouched"
+              % (",".join(countries), out_path), file=sys.stderr)
+        return 1
+    for country in countries:
+        if not per_country[country]:
+            print("WARN: country %s pool empty this run; config carries the rest"
+                  % country, file=sys.stderr)
+
+    def group_list(names):
+        return "\n".join('      - "%s"' % n for n in names)
+
+    single = len(countries) == 1
+    groups = []
+    auto_names = []
+    for country in countries:
+        names = per_country[country]
+        if not names:
+            continue
+        gname = "自动切换" if single else "自动切换-%s" % country
+        auto_names.append(gname)
+        groups.append("""  - name: "%s"
+    type: url-test
+    url: "https://1.1.1.1/cdn-cgi/trace"
+    expected-status: 200
+    interval: 180
+    tolerance: 80
+    lazy: false
+    proxies:
+%s""" % (gname, group_list(names)))
+    if not single and len(auto_names) > 1:
+        groups.append("""  - name: "自动切换"
+    type: fallback
+    url: "https://1.1.1.1/cdn-cgi/trace"
+    expected-status: 200
+    interval: 180
+    lazy: false
+    proxies:
+%s
+      - REJECT""" % group_list(auto_names))
+    if len(auto_names) == 1 and auto_names[0] != "自动切换":
+        # one country came up empty: keep the DNS-referenced group name
+        groups[0] = groups[0].replace('name: "%s"' % auto_names[0],
+                                      'name: "自动切换"', 1)
+        auto_names = ["自动切换"]
+    sel_members = ["自动切换"] + [g for g in auto_names if g != "自动切换"]
+    groups.append("""  - name: "节点选择"
+    type: select
+    proxies:
+%s
+%s""" % (group_list(sel_members), group_list(all_names)))
+
     yaml = """mixed-port: 7890
 allow-lan: false
 mode: rule
@@ -400,24 +479,11 @@ proxies:
 %s
 
 proxy-groups:
-  - name: "自动切换"
-    type: url-test
-    url: "https://1.1.1.1/cdn-cgi/trace"
-    expected-status: 200
-    interval: 180
-    tolerance: 80
-    lazy: false
-    proxies:
-%s
-  - name: "节点选择"
-    type: select
-    proxies:
-      - "自动切换"
 %s
 
 rules:
   - MATCH,节点选择
-""" % ("\n".join(proxies), group_list, group_list)
+""" % ("\n".join(all_proxies), "\n".join(groups))
 
     tmp_out = "%s.tmp.%d" % (out_path, os.getpid())
     try:
@@ -431,27 +497,28 @@ rules:
             pass
         raise
 
-    # Counts come from the report (nodes actually written), not the pool lists:
-    # a node skipped during rendering must not inflate the reported numbers.
-    main_ok = sum(1 for x in report if x["tier"] == "main")
-    spare_ok = sum(1 for x in report if x["tier"] == "spare")
+    main_ok = sum(1 for x in all_report if x["tier"] == "main")
+    spare_ok = sum(1 for x in all_report if x["tier"] == "spare")
     print("nodes: %d (main %d, spares %d) -> %s"
-          % (len(names), main_ok, spare_ok, out_path), file=sys.stderr)
-    print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
+          % (len(all_names), main_ok, spare_ok, out_path), file=sys.stderr)
+    print(json.dumps(all_report, ensure_ascii=False), file=sys.stderr)
     summary = {
-        "country": country,
+        "countries": countries,
+        "country": countries[0] if single else ",".join(countries),
         "out": out_path,
         "ip_check": {
-            "sources": ["ip-api.com/batch (proxy/hosting)"],  # single source, see header comment
-            "degraded": check_degraded,
-            "candidates_checked": len(verdicts),
-            "flagged_candidates": sum(1 for v in verdicts.values() if v and v["flagged"]),
-            "proxy_candidates": sum(1 for v in verdicts.values() if v and v["proxy"] and not v["hosting"]),
-            "unknown_candidates": sum(1 for v in verdicts.values() if v is None),
-            "elapsed_sec": round(check_elapsed, 2),
+            "sources": ["ip-api.com/batch (proxy/hosting)"],
+            "degraded": degraded_any,
+            "candidates_checked": len(verdicts_all),
+            "flagged_candidates": sum(1 for v in verdicts_all.values() if v and v["flagged"]),
+            "proxy_candidates": sum(1 for v in verdicts_all.values() if v and v["proxy"] and not v["hosting"]),
+            "unknown_candidates": sum(1 for v in verdicts_all.values() if v is None),
+            "elapsed_sec": round(elapsed_total, 2),
         },
         "pool": {"main": main_ok, "spare_topped_up": spare_ok,
-                 "total": len(names), "min_main": min_main, "top_n": top_n},
+                 "total": len(all_names), "min_main": args.min_main,
+                 "top_n": args.top_n,
+                 "per_country": {c: len(per_country[c]) for c in countries}},
     }
     print(json.dumps(summary, ensure_ascii=False))
     return 0

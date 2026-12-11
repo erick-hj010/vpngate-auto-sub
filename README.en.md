@@ -1,8 +1,8 @@
-# vpngate-home: Japanese Residential Exit Skill Pack
+# vpngate-home: Japan/Korea Residential Exit Skill Pack
 
-[中文](README.md) | English · Version v0.3.0
+[中文](README.md) | English · Version v0.4.0
 
-Turn VPN Gate's public volunteer nodes into a Japanese residential-broadband exit you can actually keep using: the node pool is screened automatically, liveness-tested, rotated when nodes die, and kept fresh on a schedule. The exit IP is a real household broadband line in Japan, not a datacenter. This repository is a skill pack — written for an AI agent to execute, usable by hand too. It contains only scripts and templates: no node data, no ready-made subscription.
+Turn VPN Gate's public volunteer nodes into Japan/Korea residential-broadband exits you can actually keep using: JP+KR dual pools are screened automatically, liveness-tested, rotated when nodes die, and kept fresh on a schedule, with one pinned entry per country. Exit IPs are real household broadband lines in Japan/Korea, not datacenters. Coverage is Japan and Korea (Russia/Thailand thin spare pools optional); other countries are out of scope. This repository is a skill pack — written for an AI agent to execute, usable by hand too. It contains only scripts and templates: no node data, no ready-made subscription.
 
 ## Install
 
@@ -21,7 +21,7 @@ npx skills add erick-hj010/vpngate-auto-sub
 
 Any agent that can run commands and read/write files works — Muse, Codex, Gemini CLI, OpenCode, Cursor, Antigravity, no brand lock-in. Send it this repository's link and say:
 
-> Set up a Japanese residential exit following SKILL.md.
+> Set up Japan/Korea residential exits following SKILL.md.
 
 It will first inventory what you have — an existing proxy subscription means merge mode, an overseas VPS means gateway mode (or Docker gateway mode if you don't want to touch the host), living abroad means direct mode, nothing at all means a free Cloudflare Worker as the front hop — then deploy, schedule the refresh, and hand you the entry links.
 
@@ -29,8 +29,8 @@ It will first inventory what you have — an existing proxy subscription means m
 
 Follow `SKILL.md`: step 0 picks a deployment mode, then execute that mode's steps. Three scripts:
 
-- `scripts/build_clash.py` — fetch the node list, rank IPs, generate a Mihomo subscription with an auto speed-test group (merge mode and direct mode)
-- `scripts/harvest.py` — the harvester that runs on your overseas VPS: every 30 minutes it live-tests the whole pool, maintains it, rotates dead nodes, and manages the pinned entry (gateway and Docker gateway modes)
+- `scripts/build_clash.py` — fetch the node list, rank IPs, generate a Mihomo subscription with per-country auto speed-test groups (default JP,KR dual pool; merge mode and direct mode)
+- `scripts/harvest.py` — the harvester that runs on your overseas VPS: every 30 minutes it live-tests each country pool, maintains it, rotates dead nodes, and manages the per-country pinned entries (gateway and Docker gateway modes)
 - `scripts/deploy_worker.py` — push the front-hop Worker to your own free Cloudflare account and bind a domain (Worker mode, no server needed)
 
 Templates live in `templates/`: subscription-merge config, gateway config, Worker front code, and Worker merge config, each with commented placeholders.
@@ -45,7 +45,7 @@ Templates live in `templates/`: subscription-merge config, gateway config, Worke
 | Nothing (mainland network only) | 4. Worker front | A small program on a free Cloudflare account acts as the front hop — no server, no subscription, no card |
 | An overseas VPS with Docker (don't want to pollute the host) | 5. Docker gateway | Mode 2 packaged into a container; the host keeps only the container and a data volume |
 
-Modes 2 and 5 give you two entries: an **auto-pool entry** for everyday use (nodes rotate, IP drifts) and a **pinned entry** for sign-ups and logins (points at a single node, fail-closed: if that node dies the connection drops instead of silently switching IPs). Modes 1, 3, and 4 have no pinned entry — pin a node manually in the group before any sign-up or login, and don't switch mid-task.
+Modes 2 and 5 give you three entries: an **auto-pool entry** for everyday use (nodes rotate, IP and even country may drift) and **one pinned entry per country** (JP and KR; each points at a single node, fail-closed: if that node dies the connection drops instead of silently switching IPs or countries). Modes 1, 3, and 4 have no pinned entry — pin a node manually in the group before any sign-up or login, and don't switch mid-task.
 
 ## Client support
 
@@ -61,7 +61,8 @@ Modes 2 and 5 give you two entries: an **auto-pool entry** for everyday use (nod
 
 ## Boundaries and honest limits
 
-- **Nodes are volunteers' home PCs.** They shut down without notice. A single node is unreliable by nature; the pool, liveness testing, and rotation exist precisely because of that. The usable pool is thin — out of 30+ Japanese candidates in a round, typically only ~8 make it in. That's inherent to a free public source.
+- **Nodes are volunteers' home PCs.** They shut down without notice. A single node is unreliable by nature; the pool, liveness testing, and rotation exist precisely because of that. The usable pool is thin — out of ~30 Japanese candidates in a round, typically only ~8 make it in; the Korean pool is thicker (38 volunteers, 16 clean by ip-api on 2026-12-12, vs 5 clean for Japan). That's inherent to a free public source.
+- **Coverage is Japan/Korea.** Those are the two countries whose volunteer pools are thick enough (live count 2026-12-12: JP 29 volunteers, KR 38; Russia 8 and Thailand 4 work as thin spare pools via `--country JP,KR,RU,TH`). Other countries have zero-to-single-digit nodes in the list and cannot form a pool.
 - **The node list is public, and IPs get flagged.** VPN Gate is a public academic project (University of Tsukuba); its node list is open, and risk databases ingest it. The `public-vpn` segment (the university's shared relays, tens of thousands of users per IP) is heavily flagged and is kept only as a last-resort fallback. Even clean-looking residential IPs can score anywhere from "very pure" to medium risk depending on the checker. Don't treat a pool IP as a long-term identity, and don't expect streaming unlocks — no such promise is made.
 - **Pinned-entry dropouts are mitigated, not cured.** Mihomo's OpenVPN outbound can be dropped by the peer after roughly a minute; the pinned entry now sits behind a single-node fallback group with health checks that force a redial, but a short stall is still possible. This is a workaround, not a root fix.
 - **Direct connection from mainland China will mostly fail.** The OpenVPN handshake is interfered with; that's expected, not a config error. Modes 1, 2, 4, and 5 exist to initiate the handshake from overseas.
@@ -77,10 +78,11 @@ Modes 2 and 5 give you two entries: an **auto-pool entry** for everyday use (nod
 | Mode 4: a wall of timeouts | Same UDP issue — Workers can't carry UDP. Regenerate with `--tcp-only` |
 | Mode 4: `workers.dev` address unreachable | DNS pollution in mainland China, not a deployment problem. Bind your own domain |
 | Mode 4: first connection times out, second works | Tunnel warm-up. Retry once before debugging |
-| Gateway: phone can't connect but the service is up on the box | Cloud security group must allow both entry ports (TCP inbound). Host firewall and cloud security group are two separate gates |
-| Auto pool works, pinned entry doesn't | Check `harvest.log`: the pinned node may have just been declared dead and is being re-pinned (`PINNED SWITCH` line). Wait one harvest round (≤30 min) |
-| Exit IP isn't Japanese / isn't residential | Mode 1: every pool node needs its `dialer-proxy` line and the master group selected. Modes 2/5: you may have fallen through to the fallback segment. Mode 4: the FRONT node must never sit in a speed-test group — if selected, your exit is a Cloudflare datacenter IP |
-| DNS leak check shows a resolver outside Japan | The config's `dns:` section was deleted or the client overrides DNS. Regenerate from the template; turn off any client "override DNS" switch |
+| Gateway: phone can't connect but the service is up on the box | Cloud security group must allow all three entry ports 443/2053/2054 (TCP inbound). Host firewall and cloud security group are two separate gates |
+| Korean pinned entry dead, Japanese one fine | Port 2054 not allowed/mapped (the third entry added by the dual pool), or the KR pool had no live node this round — check `pool[KR]` in `harvest.log` |
+| Auto pool works, a pinned entry doesn't | Check `harvest.log`: that country's pinned node may have just been declared dead and is being re-pinned (`PINNED SWITCH [JP/KR]` line). Wait one harvest round (≤30 min) |
+| Exit IP isn't Japanese/Korean / isn't residential | Mode 1: every pool node needs its `dialer-proxy` line and the master group selected. Modes 2/5: you may have fallen through to the fallback segment. Mode 4: the FRONT node must never sit in a speed-test group — if selected, your exit is a Cloudflare datacenter IP |
+| DNS leak check shows a resolver outside Japan/Korea | The config's `dns:` section was deleted or the client overrides DNS. Regenerate from the template; turn off any client "override DNS" switch |
 | Clash Verge won't connect while the same config works on mobile | Kernel version, Merge/Script enhancements overwriting `dns:`/groups, or the merged file imported as a subscription instead of a local config. Restart the kernel after updating — stale OpenVPN connections may not be torn down on refresh |
 | Gateway works for a while, then everything drops until restart | Old configs health-checked a domain name, which deadlocks against DNS routed through the group. Current configs health-check an IP literal (`https://1.1.1.1/cdn-cgi/trace`, `expected-status: 200`, 180s). Regenerate to pick up the fix |
 | Mode 5: exit-IP checks all fail | Container DNS not set explicitly: `dns: [1.1.1.1, 8.8.8.8]` in compose (or `--dns 1.1.1.1 --dns 8.8.8.8` with docker run); the default LAN DNS is unreachable once the tunnel is up |

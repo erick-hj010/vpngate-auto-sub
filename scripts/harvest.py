@@ -5,7 +5,8 @@ gateway. Part of the vpngate-home skill package -- see ../SKILL.md.
 Runs ON the gateway box (an overseas Linux VPS/container with root).
 Every run rebuilds the gateway's Mihomo config from live-tested nodes:
 
-  1. fetch the full VPN Gate list; take ALL nodes of --country whose
+  1. fetch the full VPN Gate list; take ALL nodes of --country (comma
+     list, default JP,KR dual pool; RU/TH thin spare pools) whose
      hostname does NOT start with "public-vpn" (the public-vpn segment is
      a shared university relay: thousands of users per IP, heavily flagged
      by risk databases -- backup tier only, never the preferred pool)
@@ -20,8 +21,8 @@ Every run rebuilds the gateway's Mihomo config from live-tested nodes:
      hosting-flagged spares) in three groups -- "preferred" url-test,
      "backup" url-test, "auto" fallback (preferred first, backup only when
      the whole preferred tier is down) -- plus a manual select group
-  5. two Shadowsocks listeners: the auto-pool entry (routes via the
-     fallback group) and the pinned entry (see below)
+  5. Shadowsocks listeners: one auto-pool entry (routes via the
+     fallback group) plus one pinned entry PER COUNTRY (see below)
   6. validate with `mihomo -t`; only then swap the config in and restart
      the service; any failure keeps the previous config (rollback)
 
@@ -77,7 +78,8 @@ import build_clash as bc
 DIR = None
 STATE_PATH = LOG_PATH = CONFIG = NEWCFG = None
 STD_POOL = MIHOMO = SERVICE = None
-COUNTRY = "JP"
+COUNTRIES = ["JP", "KR"]
+PIN_PORTS = {}  # country -> port, filled by main()
 TOP_N = 8
 CONCURRENCY = 4
 TEST_TIMEOUT = 25
@@ -219,10 +221,16 @@ def test_row(row, timeout):
 
 # ---------------- config building blocks ----------------
 
-def node_name(r):
+def node_name(r, country):
     # Shared rule with build_clash: cleaned hostname + hash suffix, so
     # truncation can never make two nodes share a name.
-    return bc.node_name(COUNTRY, r)
+    return bc.node_name(country, r)
+
+
+def _suffix(country):
+    # Single-country runs keep the legacy group names (优选/钉死/...);
+    # multi-country runs suffix every per-country group with -CC.
+    return "" if len(COUNTRIES) == 1 else "-" + country
 
 
 def proxy_block(name, r):
@@ -299,73 +307,92 @@ def urltest_group(name, members, indent_list=True):
     return "\n".join(lines)
 
 
-def build_gateway_config(pref_blocks, backup_blocks, pref_names,
-                         backup_names, pin_name, ss_pw, pin_pw):
-    all_names = pref_names + backup_names
-    groups = []
-    groups.append(urltest_group("优选", pref_names))
-    if backup_names:
-        groups.append(urltest_group("备胎组", backup_names))
-    fb = ["  - name: \"自动切换\"",
-          "    type: fallback",
-          "    url: \"https://1.1.1.1/cdn-cgi/trace\"",
-             "    expected-status: 200",
-          "    interval: 180",
-          "    lazy: false",
-          "    proxies:",
-          "      - \"优选\""]
-    if backup_names:
-        fb.append("      - \"备胎组\"")
-    # REJECT tail: all-dead must reject, not hard-dial first member
-    # (mihomo fallback returns proxies[0] when none alive)
-    fb.append("      - REJECT")
-    groups.append("\n".join(fb))
-    if pin_name:
-        # Pinned fallback with REJECT tail: truly fail-closed (only the
-        # pinned node, never jumps IP, dead = reject not hard-dial),
-        # and the 180s IP-literal health check
-        # forces Mihomo to redial after its OpenVPN outbound is dropped
-        # by the peer (EOF ~1min in, issue #1) instead of staying dead
-        # until the next harvest round.
-        groups.append("\n".join(
-            ["  - name: \"钉死\"",
+def _fallback_group(name, members):
+    lines = ["  - name: \"%s\"" % name,
              "    type: fallback",
              "    url: \"https://1.1.1.1/cdn-cgi/trace\"",
              "    expected-status: 200",
              "    interval: 180",
              "    lazy: false",
-             "    proxies:",
-             "      - \"%s\"" % pin_name,
-             "      - REJECT"]))
+             "    proxies:"]
+    lines += ["      - \"%s\"" % m for m in members]
+    # REJECT tail: all-dead must reject, not hard-dial first member
+    # (mihomo fallback returns proxies[0] when none alive)
+    lines.append("      - REJECT")
+    return "\n".join(lines)
+
+
+def build_gateway_config(pref_by_country, backup_blocks, backup_names,
+                         pins, ss_pw, pin_pws):
+    """pref_by_country: country -> (blocks, names); pins: country -> pin
+    node name; pin_pws: country -> pinned listener password."""
+    groups, pref_blocks_all, all_names = [], [], []
+    auto_country_groups = []
+    for country in COUNTRIES:
+        blocks, names = pref_by_country.get(country, ([], []))
+        if not names:
+            continue
+        pref_blocks_all += blocks
+        all_names += names
+        sfx = _suffix(country)
+        groups.append(urltest_group("优选" + sfx, names))
+        members = ["优选" + sfx]
+        if backup_names:
+            members.append("备胎组")
+        if len(COUNTRIES) > 1:
+            groups.append(_fallback_group("自动切换" + sfx, members))
+            auto_country_groups.append("自动切换" + sfx)
+    if backup_names:
+        groups.append(urltest_group("备胎组", backup_names))
+        all_names += backup_names
+    if len(COUNTRIES) == 1:
+        members = ["优选"] + (["备胎组"] if backup_names else [])
+        groups.append(_fallback_group("自动切换", members))
+    elif auto_country_groups:
+        groups.append(_fallback_group("自动切换", auto_country_groups))
+    for country in COUNTRIES:
+        pin_name = pins.get(country)
+        if not pin_name:
+            continue
+        # Pinned fallback with REJECT tail: truly fail-closed (only the
+        # pinned node, never jumps IP, dead = reject not hard-dial),
+        # and the 180s IP-literal health check forces Mihomo to redial
+        # after its OpenVPN outbound is dropped by the peer (EOF ~1min
+        # in, issue #1) instead of staying dead until the next harvest.
+        groups.append(_fallback_group("钉死" + _suffix(country), [pin_name]))
     sel = ["  - name: \"节点选择\"",
            "    type: select",
            "    proxies:",
            "      - \"自动切换\""]
+    sel += ["      - \"%s\"" % g for g in auto_country_groups]
     sel += ["      - \"%s\"" % n for n in all_names]
     groups.append("\n".join(sel))
 
-    listeners = (
-        "listeners:\n"
-        "  - name: gw-ss\n"
-        "    type: shadowsocks\n"
-        "    port: %d\n"
-        "    cipher: chacha20-ietf-poly1305\n"
-        "    password: \"%s\"\n"
-        "    udp: false\n"
-        "    proxy: \"自动切换\"\n"
-        "  - name: pinned-ss\n"
-        "    type: shadowsocks\n"
-        "    port: %d\n"
-        "    cipher: chacha20-ietf-poly1305\n"
-        "    password: \"%s\"\n"
-        "    udp: false\n"
-        "    proxy: \"钉死\"\n" % (SS_PORT, ss_pw, PIN_PORT, pin_pw))
+    listeners = ["listeners:",
+                 "  - name: gw-ss",
+                 "    type: shadowsocks",
+                 "    port: %d" % SS_PORT,
+                 "    cipher: chacha20-ietf-poly1305",
+                 "    password: \"%s\"" % ss_pw,
+                 "    udp: false",
+                 "    proxy: \"自动切换\""]
+    for country in COUNTRIES:
+        if country not in pins:
+            continue
+        listeners += ["  - name: pinned-%s-ss" % country.lower(),
+                      "    type: shadowsocks",
+                      "    port: %d" % PIN_PORTS[country],
+                      "    cipher: chacha20-ietf-poly1305",
+                      "    password: \"%s\"" % pin_pws[country],
+                      "    udp: false",
+                      "    proxy: \"钉死%s\"" % _suffix(country)]
 
     return ("mixed-port: 7890\nallow-lan: false\nmode: rule\n"
             "log-level: info\nipv6: false\n" + GW_DNS + "\nproxies:\n"
-            + "\n".join(pref_blocks + backup_blocks)
+            + "\n".join(pref_blocks_all + backup_blocks)
             + "\n\nproxy-groups:\n" + "\n".join(groups)
-            + "\n\nrules:\n  - MATCH,节点选择\n\n" + listeners)
+            + "\n\nrules:\n  - MATCH,节点选择\n\n"
+            + "\n".join(listeners) + "\n")
 
 
 # ---------------- state & passwords ----------------
@@ -432,7 +459,8 @@ GW_DNS = 'dns:\n  enable: true\n  listen: 127.0.0.1:1053\n  ipv6: false\n  enhan
 CL_DNS = 'dns:\n  enable: true\n  ipv6: false\n  enhanced-mode: fake-ip\n  fake-ip-range: 198.18.0.1/16\n  nameserver:\n    - https://8.8.8.8/dns-query#节点选择\n    - https://1.1.1.1/dns-query#节点选择\n  default-nameserver:\n    - 223.5.5.5\n'
 
 
-def write_client_files(ss_pw, pin_pw):
+def write_client_files(ss_pw, pin_pws):
+    label = COUNTRIES[0] if len(COUNTRIES) == 1 else "日韩"
     auto = """mixed-port: 7890
 allow-lan: false
 mode: rule
@@ -452,15 +480,24 @@ proxy-groups:
     proxies: ["%s家宽网关", DIRECT]
 rules:
   - MATCH,节点选择
-""" % (COUNTRY, PUBLIC_HOST, SS_PORT, ss_pw, COUNTRY)
+""" % (label, PUBLIC_HOST, SS_PORT, ss_pw, label)
     with open(os.path.join(DIR, "client.yaml"), "w") as f:
         f.write(auto)
-    pinned = auto.replace("%s家宽网关" % COUNTRY, "%s家宽钉死" % COUNTRY)
-    pinned = pinned.replace("port: %d" % SS_PORT, "port: %d" % PIN_PORT)
-    pinned = pinned.replace('password: "%s"' % ss_pw,
-                            'password: "%s"' % pin_pw)
-    with open(os.path.join(DIR, "client-pinned.yaml"), "w") as f:
-        f.write(pinned)
+    for country in COUNTRIES:
+        if country not in pin_pws:
+            continue
+        pinned = auto.replace("%s家宽网关" % label, "%s家宽钉死" % country)
+        pinned = pinned.replace("port: %d" % SS_PORT,
+                                "port: %d" % PIN_PORTS[country])
+        pinned = pinned.replace('password: "%s"' % ss_pw,
+                                'password: "%s"' % pin_pws[country])
+        with open(os.path.join(DIR, "client-pinned-%s.yaml"
+                               % country.lower()), "w") as f:
+            f.write(pinned)
+        if country == COUNTRIES[0]:
+            # legacy filename keeps pointing at the first country's pin
+            with open(os.path.join(DIR, "client-pinned.yaml"), "w") as f:
+                f.write(pinned)
     if PUBLIC_HOST == "YOUR_SERVER_ADDRESS":
         log("WARN: --public-host not set; client files carry the "
             "YOUR_SERVER_ADDRESS placeholder -- set it before handing "
@@ -469,7 +506,7 @@ rules:
 
 # ---------------- production-path check (for pin candidates) ----------------
 
-def _exit_ok(ip):
+def _exit_ok(ip, country):
     """True if ip is a non-hosting exit in the target country."""
     try:
         import urllib.request
@@ -478,13 +515,13 @@ def _exit_ok(ip):
         with urllib.request.urlopen(req, timeout=10) as resp:
             d = json.loads(resp.read().decode("utf-8", errors="replace"))
         return (d.get("status") == "success"
-                and d.get("countryCode") == COUNTRY
+                and d.get("countryCode") == country
                 and not d.get("hosting"))
     except Exception:
         return False
 
 
-def mihomo_path_test(r):
+def mihomo_path_test(r, country):
     """Verify a node carries traffic through Mihomo's own OpenVPN stack
     (the production path), via a throwaway Mihomo instance on loopback.
     Pass if the exit IP seen through the tunnel is the node's own IP,
@@ -492,7 +529,7 @@ def mihomo_path_test(r):
     some volunteers' egress differs from the listed IP (same ISP,
     hosting=false) and strict equality false-kills good nodes.
     The instance is killed via its Popen handle -- never by name."""
-    block = proxy_block(node_name(r), r)
+    block = proxy_block(node_name(r, country), r)
     if not block:
         return False
     # OS-assigned free port: a fixed 18000+pid%400 window collides with
@@ -507,7 +544,7 @@ def mihomo_path_test(r):
             "log-level: warning\nipv6: false\n\nproxies:\n%s\n\n"
             "proxy-groups:\n  - name: g\n    type: select\n"
             "    proxies: [\"%s\"]\nrules:\n  - MATCH,g\n"
-            % (port, block, node_name(r)))
+            % (port, block, node_name(r, country)))
     with open(cfg, "w") as f:
         f.write(text)
     proc = subprocess.Popen([MIHOMO, "-d", d, "-f", cfg],
@@ -529,7 +566,7 @@ def mihomo_path_test(r):
                 if seen == r["IP"]:
                     return True
                 if seen:
-                    return _exit_ok(seen)
+                    return _exit_ok(seen, country)
             except Exception:
                 pass
             time.sleep(2)
@@ -586,22 +623,18 @@ def activate():
 
 # ---------------- main harvest ----------------
 
-def run(args):
-    log("harvest start (country=%s)" % COUNTRY)
-    state = load_state()
+def harvest_country(raw, country, state):
+    """One country's harvest: (blocks, names, pin_name, stats) or None."""
     nodes_state = state.setdefault("nodes", {})
-
-    raw = bc.fetch_csv_text(None)
-    rows = bc.parse_rows(raw, COUNTRY)
+    rows = bc.parse_rows(raw, country)
     cand = [x for x in rows
             if not x[3]["HostName"].startswith("public-vpn")]
     cand_rows = {x[3]["IP"]: x for x in cand}
     log("candidates: %d %s non-public nodes (of %d total)"
-        % (len(cand), COUNTRY, len(rows)))
+        % (len(cand), country, len(rows)))
     if not cand:
-        log("ERROR: no candidates; keeping previous config")
-        save_state(state)
-        return 1
+        log("ERROR: %s no candidates" % country)
+        return None
 
     verdicts, degraded, _ = bc.ip_check([r["IP"] for (_, _, _, r) in cand])
     if degraded:
@@ -630,6 +663,7 @@ def run(args):
                  "last_seen": now, "last_alive": None, "alive_count": 0,
                  "last_result": ""})
         ent["hostname"] = r["HostName"]
+        ent["country"] = country
         ent["last_seen"] = now
         ent["last_result"] = "alive" if alive else "dead:" + reason
         if alive:
@@ -663,7 +697,7 @@ def run(args):
         % (ip_pass, len(admitted)))
 
     # --- pinned target: switch ONLY when dead/delisted ---
-    pinned = state.get("pinned")
+    pinned = state.get("pinned_by_country", {}).get(country)
     switch_reason = None
     if pinned:
         pip = pinned["ip"]
@@ -688,15 +722,14 @@ def run(args):
             pin_cands.append(x)
             seen_ips.add(x[3]["IP"])
     if not pin_cands:
-        log("ERROR: zero alive candidates; keeping previous config")
-        save_state(state)
-        return 1
+        log("ERROR: %s zero alive candidates" % country)
+        return None
 
     chosen_pin = None
     for item in pin_cands[:4]:
-        ok_gw = mihomo_path_test(item[3])
-        log("pin gw-path test %s (%s): %s"
-            % (item[3]["HostName"], item[3]["IP"],
+        ok_gw = mihomo_path_test(item[3], country)
+        log("pin gw-path test [%s] %s (%s): %s"
+            % (country, item[3]["HostName"], item[3]["IP"],
                "PASS" if ok_gw else "FAIL"))
         if ok_gw:
             chosen_pin = item
@@ -708,8 +741,8 @@ def run(args):
     if pinned and switch_reason is None \
             and chosen_pin[3]["IP"] == pinned["ip"]:
         pin_row = chosen_pin
-        log("pinned kept: %s (%s, alive_count=%d)"
-            % (pinned["ip"], pinned["hostname"],
+        log("pinned kept [%s]: %s (%s, alive_count=%d)"
+            % (country, pinned["ip"], pinned["hostname"],
                int(nodes_state.get(pinned["ip"], {}).get("alive_count", 0))))
     else:
         if switch_reason is None:
@@ -717,10 +750,10 @@ def run(args):
         old_ip = pinned["ip"] if pinned else "none"
         cr = chosen_pin[3]
         pinned = {"ip": cr["IP"], "hostname": cr["HostName"],
-                  "name": node_name(cr), "since": now}
-        state["pinned"] = pinned
-        log("PINNED SWITCH: %s -> %s, reason: %s"
-            % (old_ip, cr["IP"], switch_reason))
+                  "name": node_name(cr, country), "since": now}
+        state.setdefault("pinned_by_country", {})[country] = pinned
+        log("PINNED SWITCH [%s]: %s -> %s, reason: %s"
+            % (country, old_ip, cr["IP"], switch_reason))
         pin_row = chosen_pin
 
     # --- preferred pool: top TOP_N admitted, pin guaranteed a slot ---
@@ -733,19 +766,56 @@ def run(args):
     blocks, pool_names = [], []
     for item in preferred:
         r = item[3]
-        b = proxy_block(node_name(r), r)
+        b = proxy_block(node_name(r, country), r)
         if b:
             blocks.append(b)
-            pool_names.append(node_name(r))
+            pool_names.append(node_name(r, country))
     if not blocks:
-        log("ERROR: preferred pool rendered empty; keeping previous config")
+        log("ERROR: %s preferred pool rendered empty" % country)
+        return None
+    stats = {"candidates": len(cand), "alive": len(alive_ips),
+             "ip_pass": ip_pass, "admitted": len(admitted),
+             "pool": len(pool_names), "pinned": pinned["ip"]}
+    return blocks, pool_names, pinned["name"], stats
+
+
+
+def run(args):
+    log("harvest start (countries=%s)" % ",".join(COUNTRIES))
+    state = load_state()
+    # migrate legacy single pin (pre-v0.4 state) into per-country map
+    legacy = state.get("pinned")
+    if legacy and not state.get("pinned_by_country"):
+        cc = str(legacy.get("name", "JP")).split("-")[0].upper()
+        if cc not in COUNTRIES:
+            cc = COUNTRIES[0]
+        state["pinned_by_country"] = {cc: legacy}
+        log("migrated legacy pinned %s -> pinned_by_country[%s]"
+            % (legacy.get("ip"), cc))
+    raw = bc.fetch_csv_text(None)
+    pref_by_country, pins, all_stats = {}, {}, {}
+    for country in COUNTRIES:
+        got = harvest_country(raw, country, state)
+        if got is None:
+            log("WARN: country %s produced no pool this round" % country)
+            continue
+        blocks, names, pin_name, stats = got
+        pref_by_country[country] = (blocks, names)
+        pins[country] = pin_name
+        all_stats[country] = stats
+    if not pref_by_country:
+        log("ERROR: no country produced a pool; keeping previous config")
         save_state(state)
         return 1
+    if len(pref_by_country) < len(COUNTRIES):
+        log("WARN: partial harvest, pools for %s only"
+            % ",".join(pref_by_country))
 
     # --- backup tier: standard product's public-vpn nodes + spares ---
     r = subprocess.run([sys.executable,
                         os.path.join(SCRIPT_DIR, "build_clash.py"),
-                        "--country", COUNTRY, "--out", STD_POOL],
+                        "--country", ",".join(COUNTRIES),
+                        "--out", STD_POOL],
                        capture_output=True, text=True)
     if r.returncode != 0:
         log("FAIL: build_clash.py failed; keeping old config. %s"
@@ -761,33 +831,50 @@ def run(args):
     # --- passwords, config, client files ---
     ss_pw = get_password(os.path.join(DIR, "sspass.txt"),
                          args.ss_password, "gateway")
-    pin_pw = get_password(os.path.join(DIR, "sspass-pinned.txt"),
-                          args.pin_password, "pinned")
-    text = build_gateway_config(blocks, backup_blocks, pool_names,
-                                backup_names, pinned["name"],
-                                ss_pw, pin_pw)
+    pin_pws = {}
+    for country in pins:
+        # first country keeps the legacy password file so existing
+        # clients keep working across the v0.4 upgrade
+        fname = ("sspass-pinned.txt" if country == COUNTRIES[0]
+                 else "sspass-pinned-%s.txt" % country.lower())
+        explicit = args.pin_password if country == COUNTRIES[0] else None
+        pin_pws[country] = get_password(os.path.join(DIR, fname),
+                                        explicit, "pinned-%s" % country)
+    text = build_gateway_config(pref_by_country, backup_blocks,
+                                backup_names, pins, ss_pw, pin_pws)
     with open(NEWCFG, "w", encoding="utf-8") as f:
         f.write(text)
-    write_client_files(ss_pw, pin_pw)
+    write_client_files(ss_pw, pin_pws)
+    label = COUNTRIES[0] if len(COUNTRIES) == 1 else "日韩"
     log("client entry (auto pool): %s"
-        % ss_link("%s家宽网关" % COUNTRY, ss_pw, SS_PORT))
-    log("client entry (pinned):    %s"
-        % ss_link("%s家宽钉死" % COUNTRY, pin_pw, PIN_PORT))
+        % ss_link("%s家宽网关" % label, ss_pw, SS_PORT))
+    for country in COUNTRIES:
+        if country in pins:
+            log("client entry (pinned %s): %s"
+                % (country, ss_link("%s家宽钉死" % country,
+                                    pin_pws[country], PIN_PORTS[country])))
 
     ok = activate()
+    # keep legacy "pinned" pointing at first country's pin for old tooling
+    first_pin = state.get("pinned_by_country", {}).get(COUNTRIES[0])
+    if first_pin:
+        state["pinned"] = first_pin
     save_state(state)
-    log("pool: %s" % ", ".join(pool_names))
-    log("harvest done: candidates=%d alive=%d ip_pass=%d admitted=%d "
-        "pool=%d pinned=%s activated=%s"
-        % (len(cand), len(alive_ips), ip_pass, len(admitted),
-           len(pool_names), pinned["ip"], ok))
+    for country, stats in all_stats.items():
+        log("pool[%s]: %s" % (country,
+                              ", ".join(pref_by_country[country][1])))
+        log("harvest done[%s]: candidates=%(candidates)d alive=%(alive)d "
+            "ip_pass=%(ip_pass)d admitted=%(admitted)d pool=%(pool)d "
+            "pinned=%(pinned)s" % (country, stats))
+    log("harvest done: countries=%s activated=%s"
+        % (",".join(all_stats), ok))
     return 0 if ok else 1
 
 
 def main():
     global DIR, STATE_PATH, LOG_PATH, CONFIG, NEWCFG, STD_POOL
-    global MIHOMO, SERVICE, COUNTRY, TOP_N, CONCURRENCY, TEST_TIMEOUT
-    global SS_PORT, PIN_PORT, PUBLIC_HOST, NO_RESTART
+    global MIHOMO, SERVICE, COUNTRIES, TOP_N, CONCURRENCY, TEST_TIMEOUT
+    global SS_PORT, PIN_PORT, PIN_PORTS, PUBLIC_HOST, NO_RESTART
     ap = argparse.ArgumentParser(
         description="Harvest-tested VPN Gate pool builder for a Mihomo "
                     "gateway (see ../SKILL.md).")
@@ -795,8 +882,10 @@ def main():
         "VPNGATE_GW_DIR", os.path.join(os.getcwd(), "vpngate-gw")),
         help="gateway working dir (config, state, logs, passwords) "
              "(default: $VPNGATE_GW_DIR or ./vpngate-gw)")
-    ap.add_argument("--country", default="JP",
-                    help="country code (default: JP)")
+    ap.add_argument("--country", default="JP,KR",
+                    help="country code(s), comma-separated (default: JP,KR "
+                         "dual pool; RU/TH thin spare pools; single code = "
+                         "legacy single pool)")
     ap.add_argument("--mihomo", default="mihomo",
                     help="path to the Mihomo binary, >= 1.19.34 "
                          "(default: mihomo on PATH)")
@@ -809,18 +898,24 @@ def main():
     ap.add_argument("--ss-port", type=int, default=443,
                     help="auto-pool Shadowsocks listener port (default: 443)")
     ap.add_argument("--pin-port", type=int, default=2053,
-                    help="pinned-entry listener port (default: 2053)")
+                    help="first pinned-entry listener port; further "
+                         "countries take consecutive ports (default: 2053, "
+                         "so JP=2053 KR=2054)")
+    ap.add_argument("--pin-ports", default=None,
+                    help="explicit pinned ports, comma-separated, one per "
+                         "country in --country order (overrides --pin-port)")
     ap.add_argument("--ss-password", default=None,
                     help="auto-pool listener password (default: read "
                          "<dir>/sspass.txt, else generate + print once)")
     ap.add_argument("--pin-password", default=None,
-                    help="pinned listener password (default: read "
-                         "<dir>/sspass-pinned.txt, else generate + print once)")
+                    help="first-country pinned listener password (default: read "
+                         "<dir>/sspass-pinned.txt, else generate + print once; "
+                         "other countries use sspass-pinned-<cc>.txt)")
     ap.add_argument("--public-host", default="YOUR_SERVER_ADDRESS",
                     help="gateway public IP/domain written into the client "
                          "files and ss:// links")
     ap.add_argument("--top-n", type=int, default=8,
-                    help="preferred pool size (default: 8)")
+                    help="preferred pool size per country (default: 8)")
     ap.add_argument("--concurrency", type=int, default=4,
                     help="parallel OpenVPN tests (default: 4)")
     ap.add_argument("--test-timeout", type=int, default=25,
@@ -836,12 +931,27 @@ def main():
     STD_POOL = os.path.join(DIR, "pool.std.yaml")
     MIHOMO = args.mihomo
     SERVICE = args.service
-    COUNTRY = args.country.upper()
+    COUNTRIES = bc.parse_countries(args.country)
+    if not COUNTRIES:
+        log("ERROR: no country given")
+        return 1
     TOP_N = args.top_n
     CONCURRENCY = args.concurrency
     TEST_TIMEOUT = args.test_timeout
     SS_PORT = args.ss_port
     PIN_PORT = args.pin_port
+    if args.pin_ports:
+        ports = [int(x) for x in args.pin_ports.split(",") if x.strip()]
+        if len(ports) != len(COUNTRIES):
+            log("ERROR: --pin-ports needs one port per country (%d)"
+                % len(COUNTRIES))
+            return 1
+    else:
+        ports = [PIN_PORT + i for i in range(len(COUNTRIES))]
+    PIN_PORTS = dict(zip(COUNTRIES, ports))
+    if len(set(ports + [SS_PORT])) != len(ports) + 1:
+        log("ERROR: listener ports collide (ss=%d pins=%s)" % (SS_PORT, ports))
+        return 1
     PUBLIC_HOST = args.public_host
     NO_RESTART = args.no_restart
 

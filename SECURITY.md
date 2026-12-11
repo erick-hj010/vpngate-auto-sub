@@ -13,13 +13,13 @@ hidden in the scripts: every claim below can be checked against the source in
 ## What this skill is / 这是什么
 
 A skill pack (instructions + Python scripts + config templates) that turns
-VPN Gate's public volunteer nodes into a Japanese residential-broadband exit
+VPN Gate's public volunteer nodes into Japan/Korea residential-broadband exits
 for the user's own devices. It contains **no node data, no ready-made
 subscription, no server of ours, and no telemetry**. The user runs everything
 on their own machine / their own Cloudflare account.
 
 一个技能包（说明 + Python 脚本 + 配置模板），把 VPN Gate 的公开志愿者
-节点搭成使用者自己设备用的日本家宽出口。仓库里**没有节点数据、没有现成
+节点搭成使用者自己设备用的日韩家宽出口。仓库里**没有节点数据、没有现成
 订阅、没有我们的服务器、没有任何遥测回传**。所有东西都跑在使用者自己的
 机器 / 自己的 Cloudflare 账号上。
 
@@ -39,9 +39,9 @@ on their own machine / their own Cloudflare account.
 |---|---|---|
 | 从 GitHub releases 下载 Mihomo 二进制 | Mihomo ≥1.19.34 是支持 OpenVPN 出站的代理内核；技能包不能内嵌第三方二进制 | 只去 `github.com/MetaCubeX/mihomo` releases；解压前用 `sha256sum` 核对 release 页公布的 SHA-256 digest |
 | 建 systemd 服务 / cron（网关形态） | 志愿者节点说死就死，池子要每约 30 分钟重收割；网关重启后要自恢复 | 只在本机；服务跑的是使用者自己的 Mihomo 与配置 |
-| 生成密码 | 网关两个入口（自动池 + 钉死）需要凭据，防止陌生人白用出口 | 首跑本地随机生成，存 `0600`，只打印一次给使用者；脚本不向任何地方发送 |
+| 生成密码 | 网关各入口（自动池 + 每国钉死）需要凭据，防止陌生人白用出口 | 首跑本地随机生成，存 `0600`，只打印一次给使用者；脚本不向任何地方发送 |
 | 部署 Cloudflare Worker（形态四） | 没服务器没机场的使用者，用**自己** Cloudflare 账号上的 Worker 当前置跳板 | 用使用者的 API token 部署到使用者账号；Worker 只转发字节，不记录不存储流量（`templates/worker-front.js` 约百行，可读） |
-| 流量经志愿者节点出口 | 这就是产品本身：出口 IP 是日本居民宽带 | 设备 → 前置 → 志愿者节点 → 互联网。节点运营者能看到目标 IP，与任何 VPN 服务商相同；正常网页流量已有 TLS。我们不运营、不监控这些节点，只做存活检测 |
+| 流量经志愿者节点出口 | 这就是产品本身：出口 IP 是日本/韩国居民宽带 | 设备 → 前置 → 志愿者节点 → 互联网。节点运营者能看到目标 IP，与任何 VPN 服务商相同；正常网页流量已有 TLS。我们不运营、不监控这些节点，只做存活检测 |
 | 拉 VPN Gate 节点清单 | 池子来源 | 只走 HTTPS、无明文兜底；清单是筑波大学公开学术项目 |
 | 查 ip-api.com 给节点排位 | 剔除机房 IP，保证出口是家宽 | 只发送候选节点 IP（批量），无用户数据。这是唯一明文 HTTP 调用（免费档），不带凭据，只影响排位 |
 

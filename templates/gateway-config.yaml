@@ -18,7 +18,7 @@ mode: rule
 log-level: info
 ipv6: false
 # DNS 必须跟流量一起从家宽出口走（nameserver 后面的 #自动切换 就是这个意思）：
-# 不写这段，域名会在网关机房本地解析，网站看到「日本 IP + 机房 DNS」一眼假。
+# 不写这段，域名会在网关机房本地解析，网站看到「日韩 IP + 机房 DNS」一眼假。
 dns:
   enable: true
   listen: 127.0.0.1:1053

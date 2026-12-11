@@ -1,8 +1,8 @@
-# vpngate-home：日本家宽技能包
+# vpngate-home：日韩家宽技能包
 
-中文 | [English](README.en.md) · 版本 v0.3.0
+中文 | [English](README.en.md) · 版本 v0.4.0
 
-把 VPN Gate 的公开志愿者节点，变成能长期用的日本家庭宽带出口：节点池自动筛选、实测存活、自动换班、自动保鲜。出口是日本居民家的宽带，不是机房 IP。本仓库是技能包——给智能体执行，人也能照着做；只含脚本与模板，不含任何节点数据和现成订阅。
+把 VPN Gate 的公开志愿者节点，变成能长期用的日韩家庭宽带出口：JP+KR 双池自动筛选、实测存活、自动换班、自动保鲜，每国一个钉死入口。出口是日本/韩国居民家的宽带，不是机房 IP。覆盖日韩两国（俄泰小池备胎可选），其他国家不在覆盖范围。本仓库是技能包——给智能体执行，人也能照着做；只含脚本与模板，不含任何节点数据和现成订阅。
 
 ## 获取
 
@@ -21,7 +21,7 @@ npx skills add erick-hj010/vpngate-auto-sub
 
 不挑品牌：Muse、Codex、Gemini CLI、OpenCode、Cursor、Antigravity……任何能跑命令、能读写文件的智能体都行。把本仓库链接发给它，说：
 
-> 照 SKILL.md 给我搭日本家宽。
+> 照 SKILL.md 给我搭日韩家宽。
 
 它会先盘点你手里有什么——有机场订阅走合并、有一台境外小机走网关（不想污染宿主机就走 Docker 网关）、人在海外直连、什么都没有就用免费 Cloudflare 账号做 Worker 前置——然后部署、挂好自动保鲜、把入口链接交给你。
 
@@ -29,8 +29,8 @@ npx skills add erick-hj010/vpngate-auto-sub
 
 照 `SKILL.md` 做，顺序是：第 0 步选形态 → 按形态的步骤执行。三个脚本：
 
-- `scripts/build_clash.py`：拉清单 → 验 IP 排位 → 生成带自动测速组的 Mihomo 订阅（订阅形态与合并形态用）
-- `scripts/harvest.py`：跑在境外小机上的收割器，每 30 分钟实测全池、养池、换班、管钉死入口（网关与 Docker 网关形态用）
+- `scripts/build_clash.py`：拉清单 → 验 IP 排位 → 生成带每国自动测速组的 Mihomo 订阅（默认 JP,KR 双池，订阅形态与合并形态用）
+- `scripts/harvest.py`：跑在境外小机上的收割器，每 30 分钟逐国实测全池、养池、换班、管每国钉死入口（网关与 Docker 网关形态用）
 - `scripts/deploy_worker.py`：把前置 Worker 推到你自己的 Cloudflare 免费账号并绑域名（Worker 前置形态用，不用服务器）
 
 模板在 `templates/`：机场合并配置、网关配置、Worker 前置代码与 Worker 合并配置各一份，占位符都有注释。
@@ -45,7 +45,7 @@ npx skills add erick-hj010/vpngate-auto-sub
 | 什么都没有 | 四：Worker 前置 | 免费 Cloudflare 账号当前置，不用服务器、不用机场 |
 | 境外小机＋Docker（不想污染宿主机） | 五：Docker 网关 | 形态二整套装进容器，宿主机只留容器和数据卷 |
 
-形态二、五有自动池＋钉死双入口（钉死 fail-closed，注册登录专用）；形态一、三、四没有钉死入口，注册登录前在节点组里手动钉一个节点、全程不换。
+形态二、五有自动池＋每国钉死入口（双池共三个入口，钉死 fail-closed，注册登录按国家选入口）；形态一、三、四没有钉死入口，注册登录前在节点组里手动钉一个节点、全程不换（别中途日韩互跳）。
 
 ## 纪律（三行版，细则在 SKILL.md）
 
