@@ -1,0 +1,93 @@
+# vpngate-home: Japanese Residential Exit Skill Pack
+
+[中文](README.md) | English
+
+Turn VPN Gate's public volunteer nodes into a Japanese residential-broadband exit you can actually keep using: the node pool is screened automatically, liveness-tested, rotated when nodes die, and kept fresh on a schedule. The exit IP is a real household broadband line in Japan, not a datacenter. This repository is a skill pack — written for an AI agent to execute, usable by hand too. It contains only scripts and templates: no node data, no ready-made subscription.
+
+## Install
+
+```bash
+git clone https://github.com/erick-hj010/vpngate-auto-sub.git
+cd vpngate-auto-sub
+```
+
+Or install it as an agent skill with the skills CLI (one command, works with Muse, Codex, Gemini CLI, OpenCode, Cursor, Antigravity, and 20+ other agents):
+
+```bash
+npx skills add erick-hj010/vpngate-auto-sub
+```
+
+## With an agent: one sentence
+
+Any agent that can run commands and read/write files works — Muse, Codex, Gemini CLI, OpenCode, Cursor, Antigravity, no brand lock-in. Send it this repository's link and say:
+
+> Set up a Japanese residential exit following SKILL.md.
+
+It will first inventory what you have — an existing proxy subscription means merge mode, an overseas VPS means gateway mode, living abroad means direct mode, nothing at all means a free Cloudflare Worker as the front hop — then deploy, schedule the refresh, and hand you the entry links.
+
+## Without an agent: manual path
+
+Follow `SKILL.md`: step 0 picks a deployment mode, then execute that mode's steps. Three scripts:
+
+- `scripts/build_clash.py` — fetch the node list, rank IPs, generate a Mihomo subscription with an auto speed-test group (merge mode and direct mode)
+- `scripts/harvest.py` — the harvester that runs on your overseas VPS: every 30 minutes it live-tests the whole pool, maintains it, rotates dead nodes, and manages the pinned entry (gateway mode)
+- `scripts/deploy_worker.py` — push the front-hop Worker to your own free Cloudflare account and bind a domain (Worker mode, no server needed)
+
+Templates live in `templates/`: subscription-merge config, gateway config, Worker front code, and Worker merge config, each with commented placeholders.
+
+## Deployment modes
+
+| What you have | Mode | How it works |
+|---|---|---|
+| An existing proxy subscription (any working overseas node) | 1. Subscription merge | Your subscription gets you out; the residential pool is the final exit |
+| An overseas Linux VPS (owned, rented, or free tier) | 2. Gateway | Pool and rotation run on the box; your phone connects to one plain entry |
+| You live outside mainland China | 3. Direct subscription | No interference; import the subscription and go |
+| Nothing (mainland network only) | 4. Worker front | A small program on a free Cloudflare account acts as the front hop — no server, no subscription, no card |
+
+Mode 2 gives you two entries: an **auto-pool entry** for everyday use (nodes rotate, IP drifts) and a **pinned entry** for sign-ups and logins (points at a single node, fail-closed: if that node dies the connection drops instead of silently switching IPs). Modes 1, 3, and 4 have no pinned entry — pin a node manually in the group before any sign-up or login, and don't switch mid-task.
+
+## Client support
+
+- **Kernel**: Mihomo with OpenVPN outbound support (landed in v1.19.25; this skill is verified against 1.19.34). Older kernels don't recognize OpenVPN nodes at all — if every node imports red, upgrade the client first.
+- **Mobile**: FlClash (latest, bundles Mihomo 1.19.34) is the reference client. Clash Meta for Android 2.11.37 bundles an older kernel and does not work.
+- **Desktop**: Clash Verge Rev works in principle (bundled Mihomo), but this path has **not been verified on a real machine yet** — the notes come from Issue #1 reports and external review. Watch the kernel version, and note that Verge's global Merge/Script enhancements can silently overwrite the template's `dns:` section, proxy groups, or the group name `dialer-proxy` points at. See the "Clash Verge" section in `SKILL.md` (Chinese) for details.
+
+## Ground rules (short version; details in SKILL.md)
+
+- Sign-ups and logins: use the pinned entry, or manually pin one node. Never switch IP mid-task. If the pinned entry drops, that's a signal to stop, not a fault to route around.
+- Important accounts, passwords, and payments never go over this line. The nodes are strangers' home computers; this exit is for reconnaissance, price checks, regional content, and sign-up front lines only.
+- DNS must exit through the same path as traffic. Every template and generated config ships a `dns:` section (DoH resolved through the residential group, fake-ip on the client). Deleting it or overriding DNS locally leaks your real location even with a clean exit IP.
+
+## Boundaries and honest limits
+
+- **Nodes are volunteers' home PCs.** They shut down without notice. A single node is unreliable by nature; the pool, liveness testing, and rotation exist precisely because of that. The usable pool is thin — out of 30+ Japanese candidates in a round, typically only ~8 make it in. That's inherent to a free public source.
+- **The node list is public, and IPs get flagged.** VPN Gate is a public academic project (University of Tsukuba); its node list is open, and risk databases ingest it. The `public-vpn` segment (the university's shared relays, tens of thousands of users per IP) is heavily flagged and is kept only as a last-resort fallback. Even clean-looking residential IPs can score anywhere from "very pure" to medium risk depending on the checker. Don't treat a pool IP as a long-term identity, and don't expect streaming unlocks — no such promise is made.
+- **Pinned-entry dropouts are mitigated, not cured.** Mihomo's OpenVPN outbound can be dropped by the peer after roughly a minute; the pinned entry now sits behind a single-node fallback group with health checks that force a redial, but a short stall is still possible. This is a workaround, not a root fix.
+- **Direct connection from mainland China will mostly fail.** The OpenVPN handshake is interfered with; that's expected, not a config error. Modes 1, 2, and 4 exist to initiate the handshake from overseas.
+- Node source: VPN Gate's public list. IP classification: ip-api.com (`proxy`/`hosting` fields; note the free tier is plain HTTP and is used for ranking only).
+
+## Troubleshooting
+
+| Symptom | Check first |
+|---|---|
+| All nodes red / timing out after import | Client kernel version. Below Mihomo 1.19.25 there's no OpenVPN outbound; 1.19.34 is the verified version. Upgrade before blaming nodes |
+| Direct subscription is all dead from mainland China | Expected: handshake interference. Use mode 1, 2, or 4 |
+| Mode 1: front hop won't connect, residential nodes all red, subscription itself fine | Probably UDP: most subscription nodes don't forward UDP, and `proto: udp` pool nodes can't handshake through them. Regenerate with `--tcp-only` |
+| Mode 4: a wall of timeouts | Same UDP issue — Workers can't carry UDP. Regenerate with `--tcp-only` |
+| Mode 4: `workers.dev` address unreachable | DNS pollution in mainland China, not a deployment problem. Bind your own domain |
+| Mode 4: first connection times out, second works | Tunnel warm-up. Retry once before debugging |
+| Gateway: phone can't connect but the service is up on the box | Cloud security group must allow both entry ports (TCP inbound). Host firewall and cloud security group are two separate gates |
+| Auto pool works, pinned entry doesn't | Check `harvest.log`: the pinned node may have just been declared dead and is being re-pinned (`PINNED SWITCH` line). Wait one harvest round (≤30 min) |
+| Exit IP isn't Japanese / isn't residential | Mode 1: every pool node needs its `dialer-proxy` line and the master group selected. Mode 2: you may have fallen through to the fallback segment. Mode 4: the FRONT node must never sit in a speed-test group — if selected, your exit is a Cloudflare datacenter IP |
+| DNS leak check shows a resolver outside Japan | The config's `dns:` section was deleted or the client overrides DNS. Regenerate from the template; turn off any client "override DNS" switch |
+| Clash Verge won't connect while the same config works on mobile | Kernel version, Merge/Script enhancements overwriting `dns:`/groups, or the merged file imported as a subscription instead of a local config. Restart the kernel after updating — stale OpenVPN connections may not be torn down on refresh |
+| Gateway works for a while, then everything drops until restart | Old configs health-checked a domain name, which deadlocks against DNS routed through the group. Current configs health-check an IP literal (`https://1.1.1.1/cdn-cgi/trace`, `expected-status: 200`, 180s). Regenerate to pick up the fix |
+| Docker gateway: exit-IP checks all fail | Add `--dns 1.1.1.1 --dns 8.8.8.8` to the container; the default LAN DNS is unreachable once the tunnel is up |
+
+## More Agent Skills
+
+- [agent-temp-mail](https://github.com/erick-hj010/agent-temp-mail) — zero-config end-to-end test inbox for AI coding agents: create a test mailbox, wait for mail, extract the verification code, and verify hosted auth flows (Supabase/Clerk/Resend) end to end. `npx skills add erick-hj010/agent-temp-mail`
+
+## License
+
+MIT. See [LICENSE](LICENSE).
