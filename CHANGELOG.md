@@ -1,19 +1,20 @@
 # 升级日志
 
 每条写清：改了什么、修的是哪个 bug、怎么验的。新的在上。
+版本规则（2026-12-11 定）：按天归组——2026-12-09 首发 v0.1、12-10 一批 v0.2、12-11 一批 v0.3；以后大改动进一位，小修记日志不跳号。日志中旧「v2 / v2.1 / v3」是内部迭代名，对应关系：v2、v2.1 属 v0.1，v3 重构属 v0.2。
 
-## 2026-12-11 · 形态五（Docker 网关）独立成形态
+## v0.3 · 2026-12-11 · 形态五（Docker 网关）独立成形态
 
 - 此前 Docker 跑网关只有故障速查里一条 `--dns` 提醒（Issue #1 反馈者即 Docker 实测），选形态表与部署步骤里没有它，用户容易漏掉容器特有要求。现独立为形态五：适用人群、与形态二对照表（宿主机改动/进程管理/迁移卸载/性能/额外要求）、Dockerfile＋entrypoint.sh＋docker-compose.yml 完整示例（`--dns` 必须、`NET_ADMIN`＋`/dev/net/tun` 必须、端口映射三处对齐、数据卷不能省）、等价 `docker run`、钉死入口与形态二相同（双入口、fail-closed）。容器内无 systemd，收割加 `--no-restart`、入口脚本循环收割后重启 Mihomo。
 - 同步：SKILL.md description 与选形态表、保鲜总览、交付纪律、故障速查（Docker 行改形态五行并补整池判死/连不上入口/密码变/旧节点四行）、脚本速查；README.md 新增五种形态表；README.en.md 对照表加行、双入口与故障速查同步。
 - 验证：三文档形态数一致（均为五种）、Markdown 表格列数一致、本地链接目标存在。
 
-## 2026-12-11 · 英文说明 README.en.md
+## v0.3 · 2026-12-11 · 英文说明 README.en.md
 
 - 新增完整英文版 README（卖点/安装/四种形态/客户端支持/故障速查/边界与风险/MIT），内容与中文版及 SKILL.md 一致，未验证项如实标注（Clash Verge 未真机验、钉死掉线为缓解非根治、不承诺解锁流媒体）。中文 README 顶部加语言切换链接，英文版顶部回链。此前补的 MIT LICENSE 一并在英文版注明。
 - 验证：本地链接目标文件存在、Markdown 表格列数一致。
 
-## 2026-12-11 · Fable 代码审查核实属实七条修复
+## v0.3 · 2026-12-11 · Fable 代码审查核实属实七条修复
 
 外部模型审查（Fable 5.2）+ 本地逐条核实，属实七条全修；幻觉指控（缩进损坏 YAML、未实现 dialer-proxy 等）不采纳。ip-api 明文、全死不降级是已知取舍，comp-lzo/SHA1 存疑慎动，均未改。
 
@@ -26,7 +27,7 @@
 - **bug 7（worker-front 无背压、不关 writer）**：cleanup 只丢 writer 引用不关，socket 写端锁泄漏；上行不看 desiredSize、下行不看 bufferedAmount，大流量内存累积。修法：cleanup 关 writer；上行队列满等 ready，下行缓冲超 1MB 暂停读。
 - **验证**：py_compile 通过；命名小测——同前缀两节点、含引号换行的恶意 HostName、public-vpn 节点四名全唯一且无引号/空格/换行；恶意主机名节点生成的配置 YAML 解析通过且只有一条代理，server 字段带引号的节点被整条跳过；8 进程并发 get_password 只生成一个密码、文件 0600；worker-front.js 语法检查通过。未验：真机网关下一轮收割（新命名会让节点名变化，钉死/订阅需刷新一次）、Worker 背压真流量体感。
 
-## 2026-12-11 · 外部审查补三处（假 fail-closed / 健康检查误判 / Verge 文档）
+## v0.3 · 2026-12-11 · 外部审查补三处（假 fail-closed / 健康检查误判 / Verge 文档）
 
 - **隐患 1（假 fail-closed）**：钉死组是单节点 fallback，Mihomo 在组内无一成员测活通过时回退硬连第一个成员，不是拒绝——钉死节点死了仍会反复撞死节点，「fail-closed」名不副实。
   - 修法：钉死组末尾显式补 `REJECT`（`[钉死节点, REJECT]`）。同病一并处理：网关「自动切换」fallback、形态一模板「总出口」fallback 末尾都补 `REJECT`（全灭拒绝，不硬连、不漏直连）。url-test 组不补：它嵌在 fallback 内由外层 REJECT 兜底，且 REJECT 进测速组语义不明；形态三/四的 url-test 全灭时硬连首节点，流量仍走节点不泄漏，只是不通。
@@ -35,7 +36,7 @@
 - **文档（Clash Verge 专节补齐）**：全局 Merge/Script 冲突提醒（排障先全关再逐个加回）；内核版本写清 OpenVPN 出站 v1.19.25 起、已验证 1.19.34、Verge 未真机验；TUN 栈推荐 system/mixed 不用 gvisor；`proxy-server-nameserver` 必须直连；更新订阅后重启内核排障。
 - **验证**：harvest 网关配置生成实跑，YAML 解析通过（钉死/自动切换组末尾 REJECT、健康检查 https+200+180+lazy false）；三模板占位符替换后 YAML 解析通过；脚本 py_compile 通过；全仓无旧健康检查设置残留。未验：REJECT 尾在真 Mihomo 上的全灭拒绝行为、Verge 真机导入、钉死 EOF 重拨体感——等 Issue #1 反馈者复测。
 
-## 2026-12-11 · 前置连不上修复（Issue #1 实测反馈 + Clash Verge 桌面端）
+## v0.3 · 2026-12-11 · 前置连不上修复（Issue #1 实测反馈 + Clash Verge 桌面端）
 
 - **bug 1（DNS 死锁，Issue #1 第 1 条）**：健康检查地址是域名 `www.gstatic.com/generate_204`，而 DNS 经节点组解析；当前节点一死，DNS 跟着断，健康检查解析不了域名、永远发现不了死节点，自动池和钉死入口一起卡死。客户端模板（形态一/四）同病。
   - 修法：全部健康检查（build_clash、harvest、三个模板、proxy-provider）改 IP 字面量 `http://1.1.1.1/cdn-cgi/trace`（不依赖 DNS），`interval: 300→60`、`lazy: true→false`。
@@ -50,19 +51,19 @@
 - **文档**：新增「客户端：Clash Verge（桌面端）」节（内核版本、本地配置导入 vs 订阅、Merge/Script 增强覆盖、端口/TUN）；cron 日志双写修正（Issue #1 第 4 条）；Docker 部署加 `--dns` 提醒（第 6 条）。速度排序（第 5 条）未做，池子薄时按速度砍节点会进一步缩池，留观察。
 - **验证**：harvest 网关配置生成函数实跑，YAML 解析通过（分组含「钉死」、listener 指向正确、无 gstatic 残留）；三模板占位符替换后 YAML 解析通过；脚本 py_compile 通过。本机出口拉 VPN Gate 清单被断（Remote end closed），订阅全链连通未在本机复现，待网关机下一轮收割与用户侧验证。
 
-## 2026-12-10 · README 补获取方式
+## v0.2 · 2026-12-10 · README 补获取方式
 
 - **问题**：README 没写怎么克隆/安装，只有「把链接发给智能体」，手动用户和想装技能的人找不到入口。
 - **修法**：README 加「获取」一节（`git clone` + `npx skills add erick-hj010/vpngate-auto-sub`）；SKILL.md 补 frontmatter（name/description），skills CLI 才能识别。已实测 `npx skills add` 安装成功。
 - **定位**：不止 Muse——面向所有智能体。README 明写 Muse / Codex / Gemini CLI / OpenCode / Cursor / Antigravity 等 20 多种都认（skills CLI 实测安装输出即含这些），仓库内无任何单一品牌绑定。
 
-## 2026-12-10 · 数据面黑洞修复（cipher 顺序）
+## v0.2 · 2026-12-10 · 数据面黑洞修复（cipher 顺序）
 
 - **bug**：生成的节点配置把 `data-ciphers` 写成 `[AES-128-GCM, AES-256-GCM, 节点自身cipher]`。Mihomo 1.19.34 按列表第一个 cipher 跑数据面，节点是 AES-128-CBC 时握手能过、数据全黑洞（dial 全部超时），表现就是「池子看着活、实际断线」，钉死入口的生产路径实测（gw-path）也因此长期 FAIL。
 - **修法**：`harvest.py`、`build_clash.py` 生成配置时 `data-ciphers` 只写节点自己声明的那一个 cipher。
 - **验证**：同一节点三种写法对照实测——GCM 在前：超时；只写 CBC / CBC 在前：0.8 秒返回正确出口 IP。生产网关打补丁后重跑收割，gw-path 转 PASS。
 
-## 2026-12-10 · 安全修复（外部测评指出，三条全属实）
+## v0.2 · 2026-12-10 · 安全修复（外部测评指出，三条全属实）
 
 - **高危 bug**：收割器测活时把志愿者清单里的 OpenVPN 配置原样喂给真 openvpn，没有过滤危险指令。恶意条目塞 `script-security 2` + `up` 脚本即可在网关机上以 root 执行任意命令，cron 每 30 分钟自动跑等于定时开后门。
   - 修法：测活前剔除危险指令（`script-security`、`up/down`、`route-up`、`plugin`、`management`、改路由/读本地文件类等），openvpn 调用强制 `--script-security 0`；SKILL.md 写明此纪律不许拆。
@@ -72,35 +73,35 @@
 - **低危（保留）**：IP 干净度检测走 ip-api 明文接口——免费档只有 http、https 是付费功能。判定只影响排位、不决定任何执行，伪造答案最坏让一轮排位不准，故保留并在代码里注明。
 - **顺带修**：钉死节点出口 IP 核查原走 http 且流量穿过被测节点本身，节点可伪造回包冒充出口 IP；改走 https 回显服务。
 
-## 2026-12-10 · DNS 泄漏修复
+## v0.2 · 2026-12-10 · DNS 泄漏修复
 
 - **bug**：网关/客户端 DNS 查询不走隧道，从本地解析器出，出口 IP 与 DNS 解析器不同国，等于泄漏真实位置。
 - **修法**：四种形态统一——网关侧 DoH 经节点组出（`https://8.8.8.8/dns-query#组名`），客户端 fake-ip + DNS 走隧道；节点全灭时 DNS 一并断、不回退本地解析（宁断不漏）。
 - **验证**：实测出口 IP 与 DNS 解析器同为日本。
 
-## 2026-12-10 · 形态四（Worker 前置）审核修复
+## v0.2 · 2026-12-10 · 形态四（Worker 前置）审核修复
 
 - **bug**（Gemini 审核指出）：域名绑定用 POST 新建、重复绑会冲突；zone 匹配不是最长后缀、子域可能绑错 zone；绑定失败不报错、静默继续；Worker socket 不清理、入参不校验。
 - **修法**：绑定改 PUT upsert、最长后缀匹配 zone、绑定失败硬报错；`build_clash.py` 加 `--tcp-only` 过滤；Worker 补 socket 清理与校验；补 worker-merge 模板与交叉引用对齐。
 
-## 2026-12-10 · 形态四新增 + 入口分档
+## v0.2 · 2026-12-10 · 形态四新增 + 入口分档
 
 - 新增无服务器形态：Cloudflare Worker 前置（VLESS-WS 拨号 VPN Gate 节点），国内实测端到端通。
 - 免费机端口受限时入口分三档：端口映射 / 只有 HTTPS 暴露走 WS 入口 / Cloudflare 命名隧道。
 
-## 2026-12-10 · v3 技能包重构
+## v0.2 · 2026-12-10 · v3 技能包重构
 
 - 仓库从「给人用的工具」重构成「给人和任何智能体用的技能包」：SKILL.md 为主体（四种形态、选形态表、保鲜表、交付纪律、故障速查），`scripts/` 收割器通用化（路径/端口/密码参数化、首跑自动生成密码），`templates/` 配置模板，短 README。
 
-## 2026-12-09 · v2.1
+## v0.1 · 2026-12-09 · v2.1
 
 - **bug**：同一 IP 多条记录重复入池；候选被淘汰后池子补不满；临时文件多进程同名互踩。
 - **修法**：IP 去重、候选回填、临时文件带 pid。
 
-## 2026-12-09 · v2
+## v0.1 · 2026-12-09 · v2
 
 - argparse CLI、内置拉清单；**bug**：池子为空时仍写出空订阅覆盖旧的——加空池守卫，失败保留上一份好配置。
 
-## 2026-12-09 · init
+## v0.1 · 2026-12-09 · init
 
 - 首版：拉清单 → ip-api 验 hosting/proxy 分层（hosting 才算 flagged，proxy 只降位）→ 生成带自动测速组的 Mihomo 订阅。

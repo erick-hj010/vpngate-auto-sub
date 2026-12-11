@@ -1,6 +1,6 @@
 # vpngate-home: Japanese Residential Exit Skill Pack
 
-[中文](README.md) | English
+[中文](README.md) | English · Version v0.3.0
 
 Turn VPN Gate's public volunteer nodes into a Japanese residential-broadband exit you can actually keep using: the node pool is screened automatically, liveness-tested, rotated when nodes die, and kept fresh on a schedule. The exit IP is a real household broadband line in Japan, not a datacenter. This repository is a skill pack — written for an AI agent to execute, usable by hand too. It contains only scripts and templates: no node data, no ready-made subscription.
 

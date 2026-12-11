@@ -1,5 +1,6 @@
 ---
 name: vpngate-home
+version: 0.3.0
 description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽出口（节点池自动筛选/测活/换班/保鲜，钉死入口 fail-closed）。五种形态按家底选：机场合并、境外小机网关、海外直连、Cloudflare Worker 前置、Docker 网关。用户要日本住宅 IP、家宽出口、VPN Gate 节点池时使用。
 ---
 
