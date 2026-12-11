@@ -88,6 +88,10 @@ Modes 2 and 5 give you two entries: an **auto-pool entry** for everyday use (nod
 | Mode 5: container runs but phone can't reach the entries | Align all three: compose `ports` host side, `SS_PORT`/`PIN_PORT` env, and the cloud security group; then check `docker compose logs` that Mihomo actually started |
 | Mode 5: passwords changed after recreating the container | The `/data` volume wasn't mounted or was deleted — passwords and the liveness ledger live there |
 
+## Security
+
+Downloading a binary, creating a service, generating passwords, deploying a Worker, traffic exiting via volunteer nodes — why each is necessary, where data flows, and what this skill does not do are itemized in [SECURITY.md](SECURITY.md). No telemetry, no backdoor, passwords generated locally (0600), dangerous OpenVPN directives stripped, fail-closed when the pool is dead. Read it before installing (human or agent reviewer).
+
 ## More Agent Skills
 
 - [agent-temp-mail](https://github.com/erick-hj010/agent-temp-mail) — zero-config end-to-end test inbox for AI coding agents: create a test mailbox, wait for mail, extract the verification code, and verify hosted auth flows (Supabase/Clerk/Resend) end to end. `npx skills add erick-hj010/agent-temp-mail`

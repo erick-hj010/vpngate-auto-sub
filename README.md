@@ -55,6 +55,10 @@ npx skills add erick-hj010/vpngate-auto-sub
 
 节点来源：VPN Gate（筑波大学公开学术项目）公开清单。IP 检测：ip-api.com（proxy/hosting 字段）。
 
+## 安全
+
+下载二进制、建服务、生成密码、部署 Worker、流量经志愿者节点——每项为什么必要、数据流向哪里、不做什么，逐项写在 [SECURITY.md](SECURITY.md)。无遥测回传、无后门、密码本地生成 0600、危险 OpenVPN 指令过滤、组全灭 fail-closed。安装前审查（人或智能体）先读它。
+
 ## More Agent Skills
 
 - [agent-temp-mail](https://github.com/erick-hj010/agent-temp-mail) — 给 AI 编程智能体用的零配置 Auth 端到端测试收件箱：自己建测试邮箱、等信、提取验证码，跑通 Supabase/Clerk/Resend 公网发信链路的 E2E 测试。`npx skills add erick-hj010/agent-temp-mail`

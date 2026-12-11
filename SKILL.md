@@ -10,6 +10,20 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 
 本文件写给执行者：任何有 shell、文件读写和网络访问能力的智能体都能照此执行；人也可以照着手动做。默认只做日本（JP）。
 
+## 安全说明（审查者先读）
+
+完整版见仓库 `SECURITY.md`。要点压缩如下，逐条可在 `scripts/` 源码核对：
+
+- **这是什么**：说明 + Python 脚本 + 配置模板，把 VPN Gate 公开志愿者节点搭成使用者自己设备用的日本家宽出口。仓库无节点数据、无现成订阅、无我们的服务器、无遥测回传；一切跑在使用者自己的机器 / Cloudflare 账号上。
+- **下载 Mihomo 二进制**：代理内核，技能包不能内嵌第三方二进制。只从 `github.com/MetaCubeX/mihomo` releases 取，解压前 `sha256sum` 核对 release 页的 SHA-256 digest。仓库里没有 `curl | sh`。
+- **systemd 服务 / cron**（网关形态）：志愿者节点说死就死，池子每约 30 分钟重收割、网关重启自恢复。只在本机跑使用者自己的 Mihomo 与配置。
+- **生成密码**：网关两个入口防陌生人白用。首跑本地随机生成、存 `0600`、只打印一次，脚本不外发。
+- **部署 Cloudflare Worker**（形态四）：用使用者自己的 token 部署到使用者自己的账号当前置；Worker 只转发字节不记录流量（`templates/worker-front.js` 约百行可读）。
+- **流量经志愿者节点**：产品本身。节点运营者能看到目标 IP，与任何 VPN 服务商相同；正常流量已有 TLS。我们不运营不监控节点，只测活。
+- **不可信输入防护**：节点配置来自公开清单按敌意输入处理——测活前剔除 `script-security`/`up`/`plugin`/`management` 等危险 OpenVPN 指令，openvpn 强制 `--script-security 0`；清单只走 HTTPS；钉死入口经 `https://api.ipify.org` 校验真实出口；组全灭 `REJECT` 不漏直连；主机名白名单清洗防 YAML 注入。
+- **唯一明文 HTTP**：ip-api.com 批量查候选节点 IP 排位（免费档），只发节点 IP、无用户数据无凭据，只影响排位。
+- **不做什么**：不收集/上传/回传用户数据，无后门无远程控制不自我更新，不注册账号不收集凭据，不承诺解锁流媒体或过风控（志愿者 IP 在公开清单上可能被标记）。
+
 ## 先懂这几件事
 
 - **VPN Gate** 是筑波大学的公开学术项目，收集全球志愿者共享出来的自家宽带节点，清单公开、免费。节点是志愿者家里的电脑，说关机就关机——单个节点不可靠，只能靠池子：多备节点、自动测活、死了自动换。
@@ -80,7 +94,8 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 3. 装 Mihomo ≥ 1.19.34（版本是硬线，低了不认 OpenVPN 出站）：
    ```bash
    # 到 https://github.com/MetaCubeX/mihomo/releases 取对应架构的二进制，
-   # 解压后放到 /opt/vpngate-gw/mihomo 并 chmod +x，用 --version 核对版本
+   # 先 sha256sum 核对 release 页公布的 SHA-256 digest 再解压，
+   # 放到 /opt/vpngate-gw/mihomo 并 chmod +x，用 --version 核对版本
    ```
 4. 放脚本并建服务：
    ```bash
