@@ -31,7 +31,7 @@ overwrite the previous output file. Output YAML and the cache JSON are written
 atomically (.tmp + os.replace). stdout carries only the JSON summary; all
 diagnostics go to stderr.
 """
-import argparse, base64, csv, io, re, sys, json, os, time
+import argparse, base64, csv, hashlib, io, re, sys, json, os, time
 import urllib.request, urllib.error
 
 # HTTPS only, deliberately no plain-HTTP fallback: list contents are not
@@ -217,6 +217,36 @@ def yq(s, indent):
     return "\n".join(pad + l for l in s.splitlines())
 
 
+def clean_name_part(s, limit=24):
+    """Whitelist-clean a node-supplied string for use inside a quoted YAML
+    name: quotes/backslashes/control chars from a hostile or odd HostName
+    must not break (or inject into) the generated config."""
+    s = re.sub(r"[^A-Za-z0-9._-]", "-", str(s or ""))
+    s = re.sub(r"-{2,}", "-", s).strip("-._")[:limit].strip("-._")
+    return s or "node"
+
+
+def node_name(country, r):
+    """The ONE node naming rule (build_clash + harvest share it): cleaned
+    hostname truncated to 24 chars PLUS a 4-hex suffix hashed from IP +
+    full hostname, so same-prefix nodes never collide after truncation
+    (Mihomo rejects/overwrites duplicate proxy names)."""
+    host = str(r.get("HostName", "")).replace("public-vpn", "pubvpn")
+    suffix = hashlib.sha1(
+        ("%s|%s" % (r.get("IP", ""), host)).encode()).hexdigest()[:4]
+    return "%s-%s-%s" % (country, clean_name_part(host), suffix)
+
+
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
+
+
+def safe_token(s):
+    """True if a node-supplied scalar (server/cipher/auth) is safe to emit
+    unquoted into YAML; anything else means skip the node, not sanitize
+    silently into a different value."""
+    return bool(s) and bool(_TOKEN_RE.match(str(s)))
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Build a Mihomo subscription from the VPN Gate node list.")
@@ -297,8 +327,12 @@ def main():
             print("skip", r["HostName"], e, file=sys.stderr); continue
         if not o["server"] or not o["ca"]:
             print("skip incomplete", r["HostName"], file=sys.stderr); continue
+        if not all(safe_token(o[k]) for k in ("server", "cipher", "auth")):
+            print("skip unsafe yaml field", r["HostName"], file=sys.stderr)
+            continue
         is_spare = r["IP"] in spare_ips
-        name = "%s-%02d-%s%s" % (country, i, r["HostName"][:18],
+        name = "%s-%02d-%s%s" % (country, i,
+                                 node_name(country, r)[len(country) + 1:],
                                  "·备胎-已标记" if is_spare else "")
         names.append(name)
         v = verdicts.get(r["IP"])

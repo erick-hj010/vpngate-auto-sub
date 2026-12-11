@@ -2,6 +2,19 @@
 
 每条写清：改了什么、修的是哪个 bug、怎么验的。新的在上。
 
+## 2026-12-11 · Fable 代码审查核实属实七条修复
+
+外部模型审查（Fable 5.2）+ 本地逐条核实，属实七条全修；幻觉指控（缩进损坏 YAML、未实现 dialer-proxy 等）不采纳。ip-api 明文、全死不降级是已知取舍，comp-lzo/SHA1 存疑慎动，均未改。
+
+- **bug 1（节点名截断碰撞）**：harvest 截 24 字符、build_clash 截 18，同前缀不同节点可重名，Mihomo 重名代理报错/覆盖。修法：统一命名规则收进 `build_clash.node_name()` 两脚本共用——清洗后主机名截 24 + IP 与完整主机名的 4 位哈希后缀，同前缀也唯一。
+- **bug 2（节点名未转义进 YAML）**：HostName 直接进引号 name，含引号/换行即破配置甚至注入。修法：白名单清洗（只留字母数字 `._-`）；server/cipher/auth 发射前过 `safe_token` 校验，不合格的节点整条跳过不静默改值。
+- **bug 3（systemctl 无超时）**：restart/is-active 无 timeout，systemd 异常时 cron 无限挂、后续轮次堆积。修法：统一 `_systemctl_restart()` 带 30 秒超时并捕获异常记 WARN。
+- **bug 4（子域名启用不查返回值）**：deploy_worker 启用 workers.dev 子域名不查结果，403 也报部署成功。修法：查 `success`，失败报错并提示权限/绑域名后重跑，退出码 1。
+- **bug 5（测试端口窄窗碰撞）**：mihomo 路径测试端口固定 18000+pid%400，与残留实例/并行收割撞端口静默失败。修法：绑 127.0.0.1:0 让系统分配空闲端口。
+- **bug 6（密码生成竞态）**：get_password 两进程同跑可各生成一个密码互相覆盖，客户端拿着输家的密码认证失败。修法：全程 flock（path+'.lock'）+ 临时文件原子替换，0600 不变。
+- **bug 7（worker-front 无背压、不关 writer）**：cleanup 只丢 writer 引用不关，socket 写端锁泄漏；上行不看 desiredSize、下行不看 bufferedAmount，大流量内存累积。修法：cleanup 关 writer；上行队列满等 ready，下行缓冲超 1MB 暂停读。
+- **验证**：py_compile 通过；命名小测——同前缀两节点、含引号换行的恶意 HostName、public-vpn 节点四名全唯一且无引号/空格/换行；恶意主机名节点生成的配置 YAML 解析通过且只有一条代理，server 字段带引号的节点被整条跳过；8 进程并发 get_password 只生成一个密码、文件 0600；worker-front.js 语法检查通过。未验：真机网关下一轮收割（新命名会让节点名变化，钉死/订阅需刷新一次）、Worker 背压真流量体感。
+
 ## 2026-12-11 · 外部审查补三处（假 fail-closed / 健康检查误判 / Verge 文档）
 
 - **隐患 1（假 fail-closed）**：钉死组是单节点 fallback，Mihomo 在组内无一成员测活通过时回退硬连第一个成员，不是拒绝——钉死节点死了仍会反复撞死节点，「fail-closed」名不副实。

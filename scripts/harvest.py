@@ -220,8 +220,9 @@ def test_row(row, timeout):
 # ---------------- config building blocks ----------------
 
 def node_name(r):
-    h = r["HostName"].replace("public-vpn", "pubvpn")
-    return "%s-" % COUNTRY + h[:24]
+    # Shared rule with build_clash: cleaned hostname + hash suffix, so
+    # truncation can never make two nodes share a name.
+    return bc.node_name(COUNTRY, r)
 
 
 def proxy_block(name, r):
@@ -230,6 +231,8 @@ def proxy_block(name, r):
     except Exception:
         return None
     if not o["server"] or not o["ca"]:
+        return None
+    if not all(bc.safe_token(o[k]) for k in ("server", "cipher", "auth")):
         return None
     p = []
     p.append("  - name: \"%s\"" % name)
@@ -382,28 +385,38 @@ def save_state(state):
     os.replace(tmp, STATE_PATH)
 
 
+def _write_password(path, pw):
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        f.write(pw + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
 def get_password(path, explicit, label):
     """Explicit CLI value wins; then the saved file; else generate a
-    random one, save it 0600, and print it ONCE."""
-    if explicit:
-        with open(path, "w") as f:
-            f.write(explicit + "\n")
-        os.chmod(path, 0o600)
-        return explicit
-    try:
-        with open(path) as f:
-            pw = f.read().strip()
-        if pw:
-            return pw
-    except Exception:
-        pass
-    pw = secrets.token_urlsafe(18)
-    with open(path, "w") as f:
-        f.write(pw + "\n")
-    os.chmod(path, 0o600)
-    log("NEW %s PASSWORD (printed once, also saved in %s): %s"
-        % (label, path, pw))
-    return pw
+    random one, save it 0600, and print it ONCE. The whole read-or-
+    generate runs under an flock on path+'.lock' so two concurrent
+    harvests cannot each generate a password and overwrite each other
+    (clients would keep the loser's password and fail auth)."""
+    import fcntl
+    with open(path + ".lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if explicit:
+            _write_password(path, explicit)
+            return explicit
+        try:
+            with open(path) as f:
+                pw = f.read().strip()
+            if pw:
+                return pw
+        except Exception:
+            pass
+        pw = secrets.token_urlsafe(18)
+        _write_password(path, pw)
+        log("NEW %s PASSWORD (printed once, also saved in %s): %s"
+            % (label, path, pw))
+        return pw
 
 
 def ss_link(name, pw, port):
@@ -482,7 +495,12 @@ def mihomo_path_test(r):
     block = proxy_block(node_name(r), r)
     if not block:
         return False
-    port = 18000 + (os.getpid() % 400)
+    # OS-assigned free port: a fixed 18000+pid%400 window collides with
+    # leftover test instances / parallel harvests and fails silently.
+    import socket
+    with socket.socket() as _s:
+        _s.bind(("127.0.0.1", 0))
+        port = _s.getsockname()[1]
     d = tempfile.mkdtemp(prefix="gwtest-")
     cfg = os.path.join(d, "c.yaml")
     text = ("mixed-port: %d\nallow-lan: false\nmode: rule\n"
@@ -526,6 +544,15 @@ def mihomo_path_test(r):
 
 # ---------------- activation with rollback ----------------
 
+
+def _systemctl_restart():
+    """Restart with a hard timeout: a wedged systemd must not hang the
+    cron harvest forever (the next run would pile up behind it)."""
+    try:
+        subprocess.run(["systemctl", "restart", SERVICE], timeout=30)
+    except Exception as e:
+        log("WARN: systemctl restart failed/timed out: %s" % e)
+
 def activate():
     r = subprocess.run([MIHOMO, "-t", "-d", DIR, "-f", NEWCFG],
                        capture_output=True, text=True)
@@ -540,16 +567,20 @@ def activate():
         log("OK: config validated and swapped (restart skipped by "
             "--no-restart; restart your supervisor yourself)")
         return True
-    subprocess.run(["systemctl", "restart", SERVICE])
+    _systemctl_restart()
     time.sleep(3)
-    if subprocess.run(["systemctl", "is-active", "--quiet",
-                       SERVICE]).returncode == 0:
+    try:
+        active = subprocess.run(["systemctl", "is-active", "--quiet",
+                                 SERVICE], timeout=30).returncode == 0
+    except Exception:
+        active = False
+    if active:
         log("OK: config refreshed, service active")
         return True
     log("FAIL: service not active after restart; rolling back")
     if os.path.exists(CONFIG + ".bak"):
         shutil.copy2(CONFIG + ".bak", CONFIG)
-        subprocess.run(["systemctl", "restart", SERVICE])
+        _systemctl_restart()
     return False
 
 
