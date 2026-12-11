@@ -368,10 +368,10 @@ proxies:
 proxy-groups:
   - name: "自动切换"
     type: url-test
-    url: "http://www.gstatic.com/generate_204"
-    interval: 300
+    url: "http://1.1.1.1/cdn-cgi/trace"
+    interval: 60
     tolerance: 80
-    lazy: true
+    lazy: false
     proxies:
 %s
   - name: "节点选择"

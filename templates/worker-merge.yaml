@@ -60,8 +60,8 @@ proxies:
 proxy-groups:
   - name: "家宽出口"
     type: url-test
-    url: "http://www.gstatic.com/generate_204"
-    interval: 300
+    url: "http://1.1.1.1/cdn-cgi/trace"
+    interval: 60
     proxies:
       # 把粘贴进来的家宽节点名逐个列在这里（不要写 FRONT）
       - "JP-01-vpnxxxx"

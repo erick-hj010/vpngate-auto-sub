@@ -286,10 +286,10 @@ def extract_blocks(pool_text):
 def urltest_group(name, members, indent_list=True):
     lines = ["  - name: \"%s\"" % name,
              "    type: url-test",
-             "    url: \"http://www.gstatic.com/generate_204\"",
-             "    interval: 300",
+             "    url: \"http://1.1.1.1/cdn-cgi/trace\"",
+             "    interval: 60",
              "    tolerance: 80",
-             "    lazy: true",
+             "    lazy: false",
              "    proxies:"]
     lines += ["      - \"%s\"" % m for m in members]
     return "\n".join(lines)
@@ -304,14 +304,28 @@ def build_gateway_config(pref_blocks, backup_blocks, pref_names,
         groups.append(urltest_group("备胎组", backup_names))
     fb = ["  - name: \"自动切换\"",
           "    type: fallback",
-          "    url: \"http://www.gstatic.com/generate_204\"",
-          "    interval: 300",
-          "    lazy: true",
+          "    url: \"http://1.1.1.1/cdn-cgi/trace\"",
+          "    interval: 60",
+          "    lazy: false",
           "    proxies:",
           "      - \"优选\""]
     if backup_names:
         fb.append("      - \"备胎组\"")
     groups.append("\n".join(fb))
+    if pin_name:
+        # Single-member fallback: still fail-closed (only the pinned
+        # node, never jumps IP), but the 60s IP-literal health check
+        # forces Mihomo to redial after its OpenVPN outbound is dropped
+        # by the peer (EOF ~1min in, issue #1) instead of staying dead
+        # until the next harvest round.
+        groups.append("\n".join(
+            ["  - name: \"钉死\"",
+             "    type: fallback",
+             "    url: \"http://1.1.1.1/cdn-cgi/trace\"",
+             "    interval: 60",
+             "    lazy: false",
+             "    proxies:",
+             "      - \"%s\"" % pin_name]))
     sel = ["  - name: \"节点选择\"",
            "    type: select",
            "    proxies:",
@@ -334,7 +348,7 @@ def build_gateway_config(pref_blocks, backup_blocks, pref_names,
         "    cipher: chacha20-ietf-poly1305\n"
         "    password: \"%s\"\n"
         "    udp: false\n"
-        "    proxy: \"%s\"\n" % (SS_PORT, ss_pw, PIN_PORT, pin_pw, pin_name))
+        "    proxy: \"钉死\"\n" % (SS_PORT, ss_pw, PIN_PORT, pin_pw))
 
     return ("mixed-port: 7890\nallow-lan: false\nmode: rule\n"
             "log-level: info\nipv6: false\n" + GW_DNS + "\nproxies:\n"
@@ -434,11 +448,29 @@ rules:
 
 # ---------------- production-path check (for pin candidates) ----------------
 
+def _exit_ok(ip):
+    """True if ip is a non-hosting exit in the target country."""
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            "http://ip-api.com/json/%s?fields=status,countryCode,hosting" % ip)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            d = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return (d.get("status") == "success"
+                and d.get("countryCode") == COUNTRY
+                and not d.get("hosting"))
+    except Exception:
+        return False
+
+
 def mihomo_path_test(r):
     """Verify a node carries traffic through Mihomo's own OpenVPN stack
     (the production path), via a throwaway Mihomo instance on loopback.
-    Pass only if the exit IP seen through the tunnel is the node's own
-    IP. The instance is killed via its Popen handle -- never by name."""
+    Pass if the exit IP seen through the tunnel is the node's own IP,
+    or (issue #1) a different residential IP in the target country:
+    some volunteers' egress differs from the listed IP (same ISP,
+    hosting=false) and strict equality false-kills good nodes.
+    The instance is killed via its Popen handle -- never by name."""
     block = proxy_block(node_name(r), r)
     if not block:
         return False
@@ -471,7 +503,7 @@ def mihomo_path_test(r):
                 if seen == r["IP"]:
                     return True
                 if seen:
-                    return False
+                    return _exit_ok(seen)
             except Exception:
                 pass
             time.sleep(2)

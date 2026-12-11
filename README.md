@@ -37,7 +37,7 @@ npx skills add erick-hj010/vpngate-auto-sub
 
 - 注册登录用钉死入口或手动钉节点，全程不换 IP；钉死入口断了就是断了，不自动跳 IP
 - 重要账号、密码、支付永不走这条线；它只配侦察、比价、注册前线
-- 客户端内核必须 ≥ Mihomo 1.19.34，旧版不认 OpenVPN 节点、导入全红先升级客户端
+- 客户端内核必须 ≥ Mihomo 1.19.34，旧版不认 OpenVPN 节点、导入全红先升级客户端（手机 FlClash、桌面 Clash Verge Rev 均可，Verge 注意内核版本与 Merge/Script 增强覆盖，见 SKILL.md「客户端：Clash Verge」节）
 
 节点来源：VPN Gate（筑波大学公开学术项目）公开清单。IP 检测：ip-api.com（proxy/hosting 字段）。
 

@@ -52,8 +52,9 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 
 1. 生成家宽池（在任意能联网的机器上）：
    ```bash
-   python3 scripts/build_clash.py --country JP --out vpngate-jp.yaml
+   python3 scripts/build_clash.py --country JP --tcp-only --out vpngate-jp.yaml
    ```
+   - **`--tcp-only` 默认不能省**：多数机场节点不转发 UDP，`proto: udp` 的家宽节点挂在这种前置后面握手必挂（表现为前置连不上/节点全红）。只有确认前置节点支持 UDP 转发时才可去掉
 2. 打开 `templates/airport-merge.yaml`，填两处：
    - `proxy-providers.airport.url` 填使用者自己的机场订阅链接
    - 把第 1 步产出的 `vpngate-jp.yaml` 里 `proxies:` 段的节点整块粘贴到模板的 `proxies:` 段，每个节点块末尾加一行 `dialer-proxy: "前置"`；节点名同步补进「家宽出口」组的名单。节点尽量多放（默认产出 8 个），冗余就是可用时长
@@ -113,10 +114,10 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 - **只有端口映射**：把 `--ss-port` / `--pin-port` 换成映射到本机的那两个端口即可，其余不变（映射须为 TCP）
 - **只有 HTTPS 暴露**：SS 是裸 TCP，穿不过平台的 HTTPS 反代。另起一个轻量入口进程（Mihomo 或 sing-box 的 VLESS+WS listener）监听本机一个端口，把流量转进网关的本机 SS 端口；平台的 HTTPS 暴露指到这个 WS 端口，客户端按「平台域名＋443＋TLS＋WS」连。钉死入口同理再开一个 WS 路径。这个入口进程独立于收割，收割重写配置不影响它
 - **走 Cloudflare 命名隧道**：cloudflared 把本机入口映射到使用者自己的域名，入口同样建议用上面的 WS 型，客户端按域名＋443＋TLS 连
-7. 挂保鲜 cron（每 30 分钟收割一轮）：
+7. 挂保鲜 cron（每 30 分钟收割一轮；`log()` 自己写 harvest.log，cron 只收 stderr，否则每行双写）：
    ```bash
    cat > /etc/cron.d/vpngate-harvest <<'EOF'
-   */30 * * * * root flock -n /run/vpngate-harvest.lock /usr/bin/python3 /opt/vpngate-gw/harvest.py --dir /opt/vpngate-gw --mihomo /opt/vpngate-gw/mihomo --service vpngate-gw --public-host <公网 IP 或域名> >> /opt/vpngate-gw/harvest.log 2>&1
+   */30 * * * * root flock -n /run/vpngate-harvest.lock /usr/bin/python3 /opt/vpngate-gw/harvest.py --dir /opt/vpngate-gw --mihomo /opt/vpngate-gw/mihomo --service vpngate-gw --public-host <公网 IP 或域名> 2>> /opt/vpngate-gw/harvest.err
    EOF
    ```
 8. 交付验证（缺一不可）：
@@ -188,6 +189,15 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 - **UUID 就是这条链的密码**：泄露出去等于把 Worker 变成开放代理，谁都能拿它当跳板。带真实 UUID 的配置片段不要外传
 - 免费档额度对个人使用足够（转发本身 CPU 开销极小）；这条线只配短活的纪律同其他形态（见「交付纪律」）
 
+## 客户端：Clash Verge（桌面端）注意事项
+
+文档其余部分以手机端 FlClash 为例，桌面端 Clash Verge Rev 同样可用（内置 Mihomo 内核），但有四个坑：
+
+- **内核版本**：设置里看 Mihomo 内核版本，须 ≥ 1.19.34 才认 OpenVPN 出站；偏旧就切 Alpha 内核或升级 Verge。节点全红先查这个
+- **导入方式**：形态一/四的合并文件是完整配置，用「本地配置/拖拽 YAML」导入，不要当订阅链接加（它不会自动更新，家宽名单过期要重生成再导入）；形态三的订阅链接才走订阅导入
+- **Merge/Script 增强会覆盖**：Verge 的配置增强（Merge、Script）可能改掉模板的 `dns:` 段和 proxy-groups，表现为导入成功但前置不通或 DNS 泄漏。先关掉该配置的增强再测，确认通了再按需加回
+- **端口与模式**：模板 `mixed-port: 7890` 与 Verge 默认 7897 不同，以导入配置为准，别两边混填；系统代理模式不代理 UDP，桌面端建议开 TUN 模式（需服务模式/管理员权限），否则部分应用绕过代理
+
 ## 保鲜机制总览
 
 | 形态 | 谁在更新 | 更新什么 | 使用者要做什么 |
@@ -222,6 +232,10 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 | 形态四：workers.dev 地址连不上 | DNS 污染（国内解析给假地址），不是部署问题。必须绑自有域名，用域名连 |
 | 形态四：第一次连超时、第二次就通 | 隧道预热现象，属正常。先重试一次再下结论 |
 | DNS 泄漏检测显示解析器不在日本（在本地/机房） | 配置里的 `dns:` 段被删了或客户端开了 DNS 覆写。用模板/脚本重新生成配置导入；FlClash 等客户端若有「覆写 DNS」开关，关掉或按模板的 dns 段设置 |
+| 形态一：前置连不上/家宽节点全红，机场本身正常 | 多半是 UDP：机场节点不转发 UDP 而家宽池里混了 `proto: udp` 节点。生成时加 `--tcp-only` 重跑合并 |
+| Clash Verge 导入后不通，手机端同配置正常 | 查 Verge 内核版本（≥1.19.34）、Merge/Script 增强是否覆盖 dns/分组、是否误把合并文件当订阅导入。见「客户端：Clash Verge」节 |
+| 网关自动池/钉死入口用一会儿全断、重启就好 | 健康检查地址若是域名（旧版 gstatic）会与经分组的 DNS 死锁：节点死→DNS 断→健康检查解析不了→永远发现不了死节点。现行配置已改 IP 字面量 `http://1.1.1.1/cdn-cgi/trace`＋60 秒＋`lazy: false`，旧配置重跑收割/重新生成即可 |
+| Docker 里跑网关，出口 IP 核对全失败 | 容器加 `--dns 1.1.1.1 --dns 8.8.8.8`：隧道起来后容器默认的局域网 DNS 不可达 |
 | 形态四：Worker 部署成功但一连就断 | 多半是手动粘贴/手敲代码时抄错了字符。改用 `scripts/deploy_worker.py` 接口推送，或整段重新粘贴模板代码 |
 
 ## 附：脚本速查
@@ -232,7 +246,7 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 python3 scripts/build_clash.py [--country JP] [--out vpngate-jp.yaml] [--top-n 8] [--min-main 3] [--csv 快照文件] [--tcp-only]
 ```
 
-- `--country` 国家代码，默认 JP；`--top-n` 主池数量，默认 8；`--min-main` 主池最低线，默认 3，机房备胎只补到这条线；`--csv` 读本地清单快照（离线调试），不给则在线拉官方清单，拉取失败直接报错退出；`--tcp-only` 剔除 `proto: udp` 节点（前置带不了 UDP 时用，形态四必加）
+- `--country` 国家代码，默认 JP；`--top-n` 主池数量，默认 8；`--min-main` 主池最低线，默认 3，机房备胎只补到这条线；`--csv` 读本地清单快照（离线调试），不给则在线拉官方清单，拉取失败直接报错退出；`--tcp-only` 剔除 `proto: udp` 节点（前置带不了 UDP 时用：形态四必加，形态一默认加、确认机场支持 UDP 转发才可省）
 - 环境变量：`VPNGATE_IP_CHECK=0` 关掉 IP 检测退回纯评分排序；`VPNGATE_IP_CHECK_BUDGET` 检测时间预算秒数，默认 25。检测结果本地缓存 6 小时
 - 输出：stdout 只给一行 JSON 摘要，其余诊断走 stderr；写文件先写临时文件再原子替换
 
