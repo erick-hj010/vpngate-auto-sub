@@ -2,6 +2,12 @@
 
 每条写清：改了什么、修的是哪个 bug、怎么验的。新的在上。
 
+## 2026-12-11 · 形态五（Docker 网关）独立成形态
+
+- 此前 Docker 跑网关只有故障速查里一条 `--dns` 提醒（Issue #1 反馈者即 Docker 实测），选形态表与部署步骤里没有它，用户容易漏掉容器特有要求。现独立为形态五：适用人群、与形态二对照表（宿主机改动/进程管理/迁移卸载/性能/额外要求）、Dockerfile＋entrypoint.sh＋docker-compose.yml 完整示例（`--dns` 必须、`NET_ADMIN`＋`/dev/net/tun` 必须、端口映射三处对齐、数据卷不能省）、等价 `docker run`、钉死入口与形态二相同（双入口、fail-closed）。容器内无 systemd，收割加 `--no-restart`、入口脚本循环收割后重启 Mihomo。
+- 同步：SKILL.md description 与选形态表、保鲜总览、交付纪律、故障速查（Docker 行改形态五行并补整池判死/连不上入口/密码变/旧节点四行）、脚本速查；README.md 新增五种形态表；README.en.md 对照表加行、双入口与故障速查同步。
+- 验证：三文档形态数一致（均为五种）、Markdown 表格列数一致、本地链接目标存在。
+
 ## 2026-12-11 · 英文说明 README.en.md
 
 - 新增完整英文版 README（卖点/安装/四种形态/客户端支持/故障速查/边界与风险/MIT），内容与中文版及 SKILL.md 一致，未验证项如实标注（Clash Verge 未真机验、钉死掉线为缓解非根治、不承诺解锁流媒体）。中文 README 顶部加语言切换链接，英文版顶部回链。此前补的 MIT LICENSE 一并在英文版注明。

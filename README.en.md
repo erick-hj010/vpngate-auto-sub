@@ -23,14 +23,14 @@ Any agent that can run commands and read/write files works — Muse, Codex, Gemi
 
 > Set up a Japanese residential exit following SKILL.md.
 
-It will first inventory what you have — an existing proxy subscription means merge mode, an overseas VPS means gateway mode, living abroad means direct mode, nothing at all means a free Cloudflare Worker as the front hop — then deploy, schedule the refresh, and hand you the entry links.
+It will first inventory what you have — an existing proxy subscription means merge mode, an overseas VPS means gateway mode (or Docker gateway mode if you don't want to touch the host), living abroad means direct mode, nothing at all means a free Cloudflare Worker as the front hop — then deploy, schedule the refresh, and hand you the entry links.
 
 ## Without an agent: manual path
 
 Follow `SKILL.md`: step 0 picks a deployment mode, then execute that mode's steps. Three scripts:
 
 - `scripts/build_clash.py` — fetch the node list, rank IPs, generate a Mihomo subscription with an auto speed-test group (merge mode and direct mode)
-- `scripts/harvest.py` — the harvester that runs on your overseas VPS: every 30 minutes it live-tests the whole pool, maintains it, rotates dead nodes, and manages the pinned entry (gateway mode)
+- `scripts/harvest.py` — the harvester that runs on your overseas VPS: every 30 minutes it live-tests the whole pool, maintains it, rotates dead nodes, and manages the pinned entry (gateway and Docker gateway modes)
 - `scripts/deploy_worker.py` — push the front-hop Worker to your own free Cloudflare account and bind a domain (Worker mode, no server needed)
 
 Templates live in `templates/`: subscription-merge config, gateway config, Worker front code, and Worker merge config, each with commented placeholders.
@@ -43,8 +43,9 @@ Templates live in `templates/`: subscription-merge config, gateway config, Worke
 | An overseas Linux VPS (owned, rented, or free tier) | 2. Gateway | Pool and rotation run on the box; your phone connects to one plain entry |
 | You live outside mainland China | 3. Direct subscription | No interference; import the subscription and go |
 | Nothing (mainland network only) | 4. Worker front | A small program on a free Cloudflare account acts as the front hop — no server, no subscription, no card |
+| An overseas VPS with Docker (don't want to pollute the host) | 5. Docker gateway | Mode 2 packaged into a container; the host keeps only the container and a data volume |
 
-Mode 2 gives you two entries: an **auto-pool entry** for everyday use (nodes rotate, IP drifts) and a **pinned entry** for sign-ups and logins (points at a single node, fail-closed: if that node dies the connection drops instead of silently switching IPs). Modes 1, 3, and 4 have no pinned entry — pin a node manually in the group before any sign-up or login, and don't switch mid-task.
+Modes 2 and 5 give you two entries: an **auto-pool entry** for everyday use (nodes rotate, IP drifts) and a **pinned entry** for sign-ups and logins (points at a single node, fail-closed: if that node dies the connection drops instead of silently switching IPs). Modes 1, 3, and 4 have no pinned entry — pin a node manually in the group before any sign-up or login, and don't switch mid-task.
 
 ## Client support
 
@@ -63,7 +64,7 @@ Mode 2 gives you two entries: an **auto-pool entry** for everyday use (nodes rot
 - **Nodes are volunteers' home PCs.** They shut down without notice. A single node is unreliable by nature; the pool, liveness testing, and rotation exist precisely because of that. The usable pool is thin — out of 30+ Japanese candidates in a round, typically only ~8 make it in. That's inherent to a free public source.
 - **The node list is public, and IPs get flagged.** VPN Gate is a public academic project (University of Tsukuba); its node list is open, and risk databases ingest it. The `public-vpn` segment (the university's shared relays, tens of thousands of users per IP) is heavily flagged and is kept only as a last-resort fallback. Even clean-looking residential IPs can score anywhere from "very pure" to medium risk depending on the checker. Don't treat a pool IP as a long-term identity, and don't expect streaming unlocks — no such promise is made.
 - **Pinned-entry dropouts are mitigated, not cured.** Mihomo's OpenVPN outbound can be dropped by the peer after roughly a minute; the pinned entry now sits behind a single-node fallback group with health checks that force a redial, but a short stall is still possible. This is a workaround, not a root fix.
-- **Direct connection from mainland China will mostly fail.** The OpenVPN handshake is interfered with; that's expected, not a config error. Modes 1, 2, and 4 exist to initiate the handshake from overseas.
+- **Direct connection from mainland China will mostly fail.** The OpenVPN handshake is interfered with; that's expected, not a config error. Modes 1, 2, 4, and 5 exist to initiate the handshake from overseas.
 - Node source: VPN Gate's public list. IP classification: ip-api.com (`proxy`/`hosting` fields; note the free tier is plain HTTP and is used for ranking only).
 
 ## Troubleshooting
@@ -71,18 +72,21 @@ Mode 2 gives you two entries: an **auto-pool entry** for everyday use (nodes rot
 | Symptom | Check first |
 |---|---|
 | All nodes red / timing out after import | Client kernel version. Below Mihomo 1.19.25 there's no OpenVPN outbound; 1.19.34 is the verified version. Upgrade before blaming nodes |
-| Direct subscription is all dead from mainland China | Expected: handshake interference. Use mode 1, 2, or 4 |
+| Direct subscription is all dead from mainland China | Expected: handshake interference. Use mode 1, 2, 4, or 5 |
 | Mode 1: front hop won't connect, residential nodes all red, subscription itself fine | Probably UDP: most subscription nodes don't forward UDP, and `proto: udp` pool nodes can't handshake through them. Regenerate with `--tcp-only` |
 | Mode 4: a wall of timeouts | Same UDP issue — Workers can't carry UDP. Regenerate with `--tcp-only` |
 | Mode 4: `workers.dev` address unreachable | DNS pollution in mainland China, not a deployment problem. Bind your own domain |
 | Mode 4: first connection times out, second works | Tunnel warm-up. Retry once before debugging |
 | Gateway: phone can't connect but the service is up on the box | Cloud security group must allow both entry ports (TCP inbound). Host firewall and cloud security group are two separate gates |
 | Auto pool works, pinned entry doesn't | Check `harvest.log`: the pinned node may have just been declared dead and is being re-pinned (`PINNED SWITCH` line). Wait one harvest round (≤30 min) |
-| Exit IP isn't Japanese / isn't residential | Mode 1: every pool node needs its `dialer-proxy` line and the master group selected. Mode 2: you may have fallen through to the fallback segment. Mode 4: the FRONT node must never sit in a speed-test group — if selected, your exit is a Cloudflare datacenter IP |
+| Exit IP isn't Japanese / isn't residential | Mode 1: every pool node needs its `dialer-proxy` line and the master group selected. Modes 2/5: you may have fallen through to the fallback segment. Mode 4: the FRONT node must never sit in a speed-test group — if selected, your exit is a Cloudflare datacenter IP |
 | DNS leak check shows a resolver outside Japan | The config's `dns:` section was deleted or the client overrides DNS. Regenerate from the template; turn off any client "override DNS" switch |
 | Clash Verge won't connect while the same config works on mobile | Kernel version, Merge/Script enhancements overwriting `dns:`/groups, or the merged file imported as a subscription instead of a local config. Restart the kernel after updating — stale OpenVPN connections may not be torn down on refresh |
 | Gateway works for a while, then everything drops until restart | Old configs health-checked a domain name, which deadlocks against DNS routed through the group. Current configs health-check an IP literal (`https://1.1.1.1/cdn-cgi/trace`, `expected-status: 200`, 180s). Regenerate to pick up the fix |
-| Docker gateway: exit-IP checks all fail | Add `--dns 1.1.1.1 --dns 8.8.8.8` to the container; the default LAN DNS is unreachable once the tunnel is up |
+| Mode 5: exit-IP checks all fail | Container DNS not set explicitly: `dns: [1.1.1.1, 8.8.8.8]` in compose (or `--dns 1.1.1.1 --dns 8.8.8.8` with docker run); the default LAN DNS is unreachable once the tunnel is up |
+| Mode 5: whole pool declared dead, nothing admitted | Check `cap_add: NET_ADMIN` and the `/dev/net/tun` device — without them the OpenVPN liveness test can't build a tunnel. If the platform won't grant them, use mode 2 or 4 |
+| Mode 5: container runs but phone can't reach the entries | Align all three: compose `ports` host side, `SS_PORT`/`PIN_PORT` env, and the cloud security group; then check `docker compose logs` that Mihomo actually started |
+| Mode 5: passwords changed after recreating the container | The `/data` volume wasn't mounted or was deleted — passwords and the liveness ledger live there |
 
 ## More Agent Skills
 

@@ -1,6 +1,6 @@
 ---
 name: vpngate-home
-description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽出口（节点池自动筛选/测活/换班/保鲜，钉死入口 fail-closed）。四种形态按家底选：机场合并、境外小机网关、海外直连、Cloudflare Worker 前置。用户要日本住宅 IP、家宽出口、VPN Gate 节点池时使用。
+description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽出口（节点池自动筛选/测活/换班/保鲜，钉死入口 fail-closed）。五种形态按家底选：机场合并、境外小机网关、海外直连、Cloudflare Worker 前置、Docker 网关。用户要日本住宅 IP、家宽出口、VPN Gate 节点池时使用。
 ---
 
 # vpngate-home：日本家宽技能包
@@ -12,7 +12,7 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 ## 先懂这几件事
 
 - **VPN Gate** 是筑波大学的公开学术项目，收集全球志愿者共享出来的自家宽带节点，清单公开、免费。节点是志愿者家里的电脑，说关机就关机——单个节点不可靠，只能靠池子：多备节点、自动测活、死了自动换。
-- **OpenVPN** 是这些节点的一种接头方式（节点还支持 SSTP、L2TP，但 Clash/Mihomo 工具链只认 OpenVPN 这一种）。它的握手特征明显，从中国大陆直连会被干扰：节点在国内裸连基本全灭，这是预期现象，不是配置错误。解决办法是让握手从境外发起（形态一、形态二、形态四），或人本来就在海外（形态三）。
+- **OpenVPN** 是这些节点的一种接头方式（节点还支持 SSTP、L2TP，但 Clash/Mihomo 工具链只认 OpenVPN 这一种）。它的握手特征明显，从中国大陆直连会被干扰：节点在国内裸连基本全灭，这是预期现象，不是配置错误。解决办法是让握手从境外发起（形态一、形态二、形态四、形态五），或人本来就在海外（形态三）。
 - **客户端内核必须够新**：Mihomo ≥ 1.19.34 才认 OpenVPN 出站；1.19.19 不认，表现为导入后节点全红。Clash Meta for Android 2.11.37 的内置内核偏旧，同样不认；FlClash 最新版内置 1.19.34，可用。
 - **public-vpn 段**（清单里 HostName 以 `public-vpn` 开头的节点）是筑波大学的公共中继：一个 IP 挂着上万用户，各家风控库重点标记。它只能当备胎，不能当主力出口。
 - **IP 排位口径**（`scripts/build_clash.py` 内置）：候选节点先用 ip-api.com 的 proxy/hosting 字段验一遍，分四档——干净 → proxy-only（被认出是 VPN 出口，只降排位不除名）→ 未知 → hosting=true（机房段，硬标记，只在主池凑不够最低数时当备胎补入）。硬剔除只认机房段：一刀切剔除 proxy 标记，池子会空。
@@ -28,7 +28,8 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 | 有一台境外 Linux 小机（自己的/租的/免费领的） | 形态二：网关 | 池子和换班全在机器上跑，手机只连一个普通入口 |
 | 人在海外 | 形态三：直连订阅 | 无干扰，订阅导入即用 |
 | 什么都没有（只有国内网络） | 形态四：Worker 前置 | 免费 Cloudflare 账号上的一个小程序当前置，不用服务器、不用机场 |
-| 想要全自动保鲜、又不想用形态四 | 先领机器，再走形态二 | 见下方「领一台免费机」 |
+| 有境外小机，但不想往宿主机装东西 / 机器上已经在跑 Docker | 形态五：Docker 网关 | 形态二的网关整套装进容器，宿主机只留一个容器和一个数据卷 |
+| 想要全自动保鲜、又不想用形态四 | 先领机器，再走形态二或形态五 | 见下方「领一台免费机」 |
 
 ### 领一台免费机（什么都没有时）
 
@@ -189,6 +190,113 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 - **UUID 就是这条链的密码**：泄露出去等于把 Worker 变成开放代理，谁都能拿它当跳板。带真实 UUID 的配置片段不要外传
 - 免费档额度对个人使用足够（转发本身 CPU 开销极小）；这条线只配短活的纪律同其他形态（见「交付纪律」）
 
+## 形态五：Docker 网关（有境外小机，不想污染宿主机）
+
+链路与形态二完全相同：手机 → 普通 SS 入口 → 容器里的 Mihomo → 收割池里的家宽节点 → 网站。区别只在部署方式——收割器、Mihomo、openvpn 测活全在容器里，宿主机不装依赖、不建 systemd 服务，删容器即卸载。**钉死入口有**，与形态二一样是自动池＋钉死双入口，钉死 fail-closed 语义不变。
+
+适用人群：有一台境外小机（过第 0 步验机清单），但不想往宿主机装包/改系统；或机器上已经用 Docker 管其他服务，想把网关也收进容器统一启停、迁移时搬数据卷就走。不适用：平台不给 `NET_ADMIN` 权限或 `/dev/net/tun` 设备（不少免费容器平台如此，openvpn 测活建不了隧道，整池会判死）、只给 HTTPS 形式端口暴露（裸 TCP 入口穿不过，见形态二「入口变体」或改走形态四）。
+
+### 与形态二的区别
+
+| | 形态二：裸机网关 | 形态五：Docker 网关 |
+|---|---|---|
+| 宿主机改动 | 装 python3/openvpn/curl、建 systemd 服务、写 cron | 只装 Docker 本身（已有则零改动） |
+| 进程管理 | systemd 拉 Mihomo，cron 跑收割，收割器自己重启服务 | 容器入口脚本循环：收割（`--no-restart`）→ 重启容器内 Mihomo；容器靠 `restart: unless-stopped` 保活 |
+| 迁移/卸载 | 手动搬 `/opt/vpngate-gw` 并重建服务 | 搬数据卷＋compose 文件；卸载删容器和卷 |
+| 性能 | 裸机直跑 | 容器网络多一层 NAT 转发，个人用量无感；CPU/内存开销与裸机基本相同 |
+| 额外要求 | 无 | `NET_ADMIN`＋`/dev/net/tun`、容器 DNS 必须显式指定（见下） |
+
+### 部署步骤（在境外小机上）
+
+先按形态二第 3 步取对应架构的 Mihomo ≥ 1.19.34 二进制，命名为 `mihomo` 放在仓库根目录，与下面要写的 `Dockerfile`、`docker-compose.yml`、`entrypoint.sh` 同级，镜像在小机上自己 build。
+
+1. 写 `Dockerfile`：
+   ```dockerfile
+   FROM debian:bookworm-slim
+   RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 openvpn curl ca-certificates util-linux \
+    && rm -rf /var/lib/apt/lists/*
+   COPY scripts/build_clash.py scripts/harvest.py /opt/vpngate-gw/
+   COPY mihomo entrypoint.sh /opt/vpngate-gw/
+   RUN chmod +x /opt/vpngate-gw/mihomo /opt/vpngate-gw/entrypoint.sh
+   ENTRYPOINT ["/opt/vpngate-gw/entrypoint.sh"]
+   ```
+2. 写 `entrypoint.sh`（容器内没有 systemd，收割与重启 Mihomo 都靠它循环）：
+   ```sh
+   #!/bin/sh
+   set -u
+   DIR=/data
+   harvest() {
+     flock -n /run/vpngate-harvest.lock python3 /opt/vpngate-gw/harvest.py \
+       --dir "$DIR" --mihomo /opt/vpngate-gw/mihomo --no-restart \
+       --public-host "${PUBLIC_HOST:?set PUBLIC_HOST}" \
+       --ss-port "${SS_PORT:-443}" --pin-port "${PIN_PORT:-2053}"
+   }
+   harvest
+   while [ ! -f "$DIR/config.yaml" ]; do
+     echo "no config yet, retry harvest in 60s" >&2
+     sleep 60; harvest
+   done
+   /opt/vpngate-gw/mihomo -d "$DIR" -f "$DIR/config.yaml" &
+   MIHOMO_PID=$!
+   trap 'kill "$MIHOMO_PID" 2>/dev/null; exit 0' TERM INT
+   while sleep 1800; do
+     if harvest; then
+       kill "$MIHOMO_PID" 2>/dev/null; wait "$MIHOMO_PID" 2>/dev/null
+       /opt/vpngate-gw/mihomo -d "$DIR" -f "$DIR/config.yaml" &
+       MIHOMO_PID=$!
+     fi
+   done
+   ```
+   - `--no-restart` 不能省：收割器默认调 systemctl 重启服务，容器里没有 systemd。加了它，收割只校验并换配置，重启 Mihomo 由入口脚本在收割成功后做；收割失败则旧 Mihomo 继续跑旧配置，不断线
+   - 首跑收割生成的两个入口密码打印在容器日志里（`docker compose logs`），同时存进数据卷的 `sspass.txt` / `sspass-pinned.txt`；两条 `ss://` 链接也在日志与数据卷的 `client.yaml` / `client-pinned.yaml` 里
+3. 写 `docker-compose.yml`：
+   ```yaml
+   services:
+     vpngate-gw:
+       build: .
+       container_name: vpngate-gw
+       restart: unless-stopped
+       cap_add:
+         - NET_ADMIN
+       devices:
+         - /dev/net/tun:/dev/net/tun
+       dns:
+         - 1.1.1.1
+         - 8.8.8.8
+       environment:
+         PUBLIC_HOST: <这台机器的公网 IP 或域名>
+         SS_PORT: "443"
+         PIN_PORT: "2053"
+       ports:
+         - "443:443"
+         - "2053:2053"
+       volumes:
+         - vpngate-data:/data
+   volumes:
+     vpngate-data:
+   ```
+   - **`dns:` 必须写**：不写时容器用宿主机局域网 DNS，隧道起来后不可达，出口 IP 核对会全失败（Issue #1 实测坑）。用 `docker run` 时等价写法是 `--dns 1.1.1.1 --dns 8.8.8.8`
+   - **`cap_add: NET_ADMIN` 与 `/dev/net/tun` 必须给**：收割测活要真建 OpenVPN 隧道，缺了整池判死。平台不给这两样，这条形态走不通，改走形态二或四
+   - **端口映射**：`ports` 左边是宿主机端口、右边是容器端口，必须与 `SS_PORT` / `PIN_PORT` 对齐；宿主机 443 被占就改左边和环境变量一起换（NAT 小机用平台映射给的端口）。云安全组/防火墙放行宿主机侧两个 TCP 端口，同形态二
+   - **数据卷不能省**：配置、判活账本、钉死记录、两个入口密码都在 `/data`。不挂卷，容器一重建密码就变、账本清零，手机端要重新导入
+4. 起容器并验证：
+   ```bash
+   docker compose up -d --build
+   docker compose logs -f   # 看首跑收割与两条 ss:// 链接
+   ```
+   交付验证同形态二第 8 步：经自动池入口查出口为日本住宅运营商；经钉死入口连查两次出口 IP 一致且等于数据卷 `harvest_state.json` 的 `pinned.ip`。
+
+不用 compose 的等价 `docker run`（先 `docker build -t vpngate-gw .`）：
+```bash
+docker run -d --name vpngate-gw --restart unless-stopped \
+  --cap-add NET_ADMIN --device /dev/net/tun \
+  --dns 1.1.1.1 --dns 8.8.8.8 \
+  -e PUBLIC_HOST=<公网 IP 或域名> \
+  -p 443:443 -p 2053:2053 \
+  -v vpngate-data:/data vpngate-gw
+```
+
 ## 客户端：Clash Verge（桌面端）注意事项
 
 文档其余部分以手机端 FlClash 为例，桌面端 Clash Verge Rev 同样可用（内置 Mihomo 内核），但有几个坑（以下 Verge 条目尚未在真机验证，来自 Issue #1 反馈与外部审查）：
@@ -209,10 +317,11 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 | 二（网关） | 机器上的收割 cron，每 30 分钟 | 整池实测、换班、换钉判定、配置热替换 | 什么都不用管，手机端配置不变 |
 | 三（直连订阅） | 生成机上的 cron，每 3 小时 | 订阅文件覆盖同一托管地址 | 客户端开自动更新即可 |
 | 四（Worker 前置） | 家宽静态名单定期重生成后重新合并；Worker 本身不更新 | 家宽名单（半衰期约 1–2 周） | 名单过期时重跑生成＋合并（FRONT 与 dialer-proxy 要重加） |
+| 五（Docker 网关） | 容器入口脚本每 30 分钟收割并重启容器内 Mihomo | 整池实测、换班、换钉判定、配置热替换 | 什么都不用管，手机端配置不变；宿主机只保证 Docker 与容器活着 |
 
 ## 交付纪律（原样传达给使用者，不要删改）
 
-- 注册、登录、走验证：用钉死入口（形态二），或开工前在节点组里手动钉死一个节点（形态一、三、四），全程不换，做完再放回自动
+- 注册、登录、走验证：用钉死入口（形态二、五），或开工前在节点组里手动钉死一个节点（形态一、三、四），全程不换，做完再放回自动
 - 钉死的语义是 fail-closed：目标节点死了就断网，这是设计如此，不是故障；绝不允许为了「不断线」把钉死入口改成自动跳 IP
 - 重要账号、密码、支付：永远不走这条线。节点是陌生人家的电脑，这条线只配侦察、比价、地区情报、注册前线这类短活
 - public-vpn 段只当备胎：它的 IP 被上万人共用、被风控库重点标记，自动池落到备胎组时，出口质量按最差预期算
@@ -225,11 +334,11 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 | 现象 | 先查什么 |
 |---|---|
 | 导入后节点全红/全部超时 | 客户端内核版本。低于 Mihomo 1.19.34 不认 OpenVPN 出站，升级客户端（或换 FlClash 最新版）再试，不要先怀疑节点 |
-| 在国内直连订阅全灭 | 预期现象：OpenVPN 握手被干扰。改走形态一（挂前置）、形态二（网关）或形态四（Worker 前置），不是配置写错了 |
+| 在国内直连订阅全灭 | 预期现象：OpenVPN 握手被干扰。改走形态一（挂前置）、形态二/五（网关）或形态四（Worker 前置），不是配置写错了 |
 | 网关手机连不上，但机器上服务正常 | 云安全组是否放行了两个入口端口（入方向 TCP）。机器内防火墙和云安全组是两道门，缺一不可 |
 | 自动池能用、钉死入口不通 | 看 `harvest.log` 最近一轮：钉死节点可能刚被判死、正在换钉（日志有 `PINNED SWITCH` 行）。等一轮收割（≤30 分钟）再连；查 `harvest_state.json` 的 `pinned.ip` 与出口是否一致 |
 | 池子越来越薄、优选经常落备胎 | 免费池的固有波动。查 `harvest.log` 的 alive/admitted 计数：候选 30 多个、实测活 10 个上下、入池 8 个上下属正常区间；连续多轮入池为个位数低位，才需要考虑换时段或放宽 `--top-n` |
-| 出口 IP 不是日本/不是住宅段 | 形态一先查 `dialer-proxy` 是否每个家宽节点都加了、以及「总出口」是否选中；形态二查当前是否落到了备胎组；形态四先查 FRONT 是否被误放进测速组（被选中时出口是 Cloudflare 机房 IP）、再查每个家宽节点的 `dialer-proxy` |
+| 出口 IP 不是日本/不是住宅段 | 形态一先查 `dialer-proxy` 是否每个家宽节点都加了、以及「总出口」是否选中；形态二/五查当前是否落到了备胎组；形态四先查 FRONT 是否被误放进测速组（被选中时出口是 Cloudflare 机房 IP）、再查每个家宽节点的 `dialer-proxy` |
 | 形态四：节点一片超时/红 | 先查池子里是否混了 `proto: udp` 节点——Worker 带不了 UDP，生成时漏加 `--tcp-only` 就会这样；剔掉 UDP 节点或重跑生成 |
 | 刷新后订阅变空/配置没了 | 脚本有熔断，正常情况下不会发生；先看日志里是 fetch 失败还是 0 节点退出，旧文件应仍在原地 |
 | 形态四：workers.dev 地址连不上 | DNS 污染（国内解析给假地址），不是部署问题。必须绑自有域名，用域名连 |
@@ -238,7 +347,11 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日本家宽
 | 形态一：前置连不上/家宽节点全红，机场本身正常 | 多半是 UDP：机场节点不转发 UDP 而家宽池里混了 `proto: udp` 节点。生成时加 `--tcp-only` 重跑合并 |
 | Clash Verge 导入后不通，手机端同配置正常 | 查 Verge 内核版本（≥1.19.34）、Merge/Script 增强是否覆盖 dns/分组、是否误把合并文件当订阅导入。见「客户端：Clash Verge」节 |
 | 网关自动池/钉死入口用一会儿全断、重启就好 | 健康检查地址若是域名（旧版 gstatic）会与经分组的 DNS 死锁：节点死→DNS 断→健康检查解析不了→永远发现不了死节点。现行配置已改 IP 字面量 `https://1.1.1.1/cdn-cgi/trace`＋`expected-status: 200`＋180 秒＋`lazy: false`，旧配置重跑收割/重新生成即可 |
-| Docker 里跑网关，出口 IP 核对全失败 | 容器加 `--dns 1.1.1.1 --dns 8.8.8.8`：隧道起来后容器默认的局域网 DNS 不可达 |
+| 形态五：出口 IP 核对全失败 | 容器 DNS 没显式指定：compose 写 `dns: [1.1.1.1, 8.8.8.8]`（docker run 加 `--dns 1.1.1.1 --dns 8.8.8.8`），隧道起来后容器默认的局域网 DNS 不可达 |
+| 形态五：整池判死、一个节点都入不了池 | 先查 `cap_add: NET_ADMIN` 与 `/dev/net/tun` 设备给了没有——缺了 openvpn 测活建不了隧道；平台不给这两样就改走形态二或四 |
+| 形态五：容器在跑但手机连不上入口 | 查端口映射三处对齐：compose `ports` 左侧宿主机端口、环境变量 `SS_PORT`/`PIN_PORT`、云安全组放行端口；再看 `docker compose logs` 里 Mihomo 是否真起来了 |
+| 形态五：重建容器后密码变了、手机要重新导入 | 数据卷没挂或卷被删：`/data` 必须挂命名卷，密码与账本都在里面 |
+| 形态五：收割日志正常但出口一直是旧节点 | 入口脚本没在收割后重启 Mihomo，或收割漏加 `--no-restart` 在容器里调 systemctl 失败。照形态五的 entrypoint 示例改 |
 | 形态四：Worker 部署成功但一连就断 | 多半是手动粘贴/手敲代码时抄错了字符。改用 `scripts/deploy_worker.py` 接口推送，或整段重新粘贴模板代码 |
 
 ## 附：脚本速查
@@ -264,7 +377,7 @@ python3 scripts/deploy_worker.py [--domain front.example.com] [--name vpngate-fr
 - 最后打印 FRONT 节点配置片段（vless＋ws＋tls），加进 Mihomo 配置后给每个家宽节点配 `dialer-proxy: "FRONT"`
 - 只依赖 python3 标准库；令牌用「Edit Cloudflare Workers」模板创建
 
-**scripts/harvest.py**——网关收割器（形态二用，跑在网关机上）
+**scripts/harvest.py**——网关收割器（形态二用，跑在网关机上；形态五跑在容器里，加 `--no-restart`）
 
 ```
 python3 scripts/harvest.py --dir <工作目录> --mihomo <mihomo 二进制路径> \
@@ -276,5 +389,5 @@ python3 scripts/harvest.py --dir <工作目录> --mihomo <mihomo 二进制路径
 
 - 工作目录里维护：`config.yaml`（生产配置）、`harvest_state.json`（判活账本＋钉死记录）、`harvest.log`、`sspass.txt` / `sspass-pinned.txt`（密码，0600）、`client.yaml` / `client-pinned.yaml`（交付给使用者的客户端配置）
 - 密码不给参数时：有文件读文件，没有就随机生成、打印一次并存文件
-- `--no-restart`：只校验＋换配置，不动服务（非 systemd 环境用）
+- `--no-restart`：只校验＋换配置，不动服务（非 systemd 环境用，形态五容器内必加，重启 Mihomo 由入口脚本做）
 - 依赖：python3、openvpn 二进制、Mihomo ≥ 1.19.34、curl（生产路径实测用）
