@@ -286,8 +286,9 @@ def extract_blocks(pool_text):
 def urltest_group(name, members, indent_list=True):
     lines = ["  - name: \"%s\"" % name,
              "    type: url-test",
-             "    url: \"http://1.1.1.1/cdn-cgi/trace\"",
-             "    interval: 60",
+             "    url: \"https://1.1.1.1/cdn-cgi/trace\"",
+             "    expected-status: 200",
+             "    interval: 180",
              "    tolerance: 80",
              "    lazy: false",
              "    proxies:"]
@@ -304,28 +305,35 @@ def build_gateway_config(pref_blocks, backup_blocks, pref_names,
         groups.append(urltest_group("备胎组", backup_names))
     fb = ["  - name: \"自动切换\"",
           "    type: fallback",
-          "    url: \"http://1.1.1.1/cdn-cgi/trace\"",
-          "    interval: 60",
+          "    url: \"https://1.1.1.1/cdn-cgi/trace\"",
+             "    expected-status: 200",
+          "    interval: 180",
           "    lazy: false",
           "    proxies:",
           "      - \"优选\""]
     if backup_names:
         fb.append("      - \"备胎组\"")
+    # REJECT tail: all-dead must reject, not hard-dial first member
+    # (mihomo fallback returns proxies[0] when none alive)
+    fb.append("      - REJECT")
     groups.append("\n".join(fb))
     if pin_name:
-        # Single-member fallback: still fail-closed (only the pinned
-        # node, never jumps IP), but the 60s IP-literal health check
+        # Pinned fallback with REJECT tail: truly fail-closed (only the
+        # pinned node, never jumps IP, dead = reject not hard-dial),
+        # and the 180s IP-literal health check
         # forces Mihomo to redial after its OpenVPN outbound is dropped
         # by the peer (EOF ~1min in, issue #1) instead of staying dead
         # until the next harvest round.
         groups.append("\n".join(
             ["  - name: \"钉死\"",
              "    type: fallback",
-             "    url: \"http://1.1.1.1/cdn-cgi/trace\"",
-             "    interval: 60",
+             "    url: \"https://1.1.1.1/cdn-cgi/trace\"",
+             "    expected-status: 200",
+             "    interval: 180",
              "    lazy: false",
              "    proxies:",
-             "      - \"%s\"" % pin_name]))
+             "      - \"%s\"" % pin_name,
+             "      - REJECT"]))
     sel = ["  - name: \"节点选择\"",
            "    type: select",
            "    proxies:",

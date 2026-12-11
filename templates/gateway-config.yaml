@@ -84,8 +84,9 @@ proxy-groups:
   # 优选：收割入池节点，自动测速选最快活节点
   - name: "优选"
     type: url-test
-    url: "http://1.1.1.1/cdn-cgi/trace"
-    interval: 60
+    url: "https://1.1.1.1/cdn-cgi/trace"
+    expected-status: 200
+    interval: 180
     tolerance: 80
     lazy: false
     proxies:
@@ -93,8 +94,9 @@ proxy-groups:
   # 备胎：public-vpn 段，只在优选全灭时才轮到
   - name: "备胎组"
     type: url-test
-    url: "http://1.1.1.1/cdn-cgi/trace"
-    interval: 60
+    url: "https://1.1.1.1/cdn-cgi/trace"
+    expected-status: 200
+    interval: 180
     tolerance: 80
     lazy: false
     proxies:
@@ -102,21 +104,25 @@ proxy-groups:
   # 自动切换：优选优先，优选全灭才落备胎
   - name: "自动切换"
     type: fallback
-    url: "http://1.1.1.1/cdn-cgi/trace"
-    interval: 60
+    url: "https://1.1.1.1/cdn-cgi/trace"
+    expected-status: 200
+    interval: 180
     lazy: false
     proxies:
       - "优选"
       - "备胎组"
-  # 钉死：单节点 fallback，fail-closed 不跳 IP；60 秒 IP 字面量健康检查
+      - REJECT
+  # 钉死：单节点 fallback + REJECT 尾，真 fail-closed 不跳 IP 不硬连；180 秒 IP 字面量健康检查
   # 逼 Mihomo 在 OpenVPN 出站被对端 EOF 断开后重拨（Issue #1）
   - name: "钉死"
     type: fallback
-    url: "http://1.1.1.1/cdn-cgi/trace"
-    interval: 60
+    url: "https://1.1.1.1/cdn-cgi/trace"
+    expected-status: 200
+    interval: 180
     lazy: false
     proxies:
       - "<PINNED_NODE_NAME>"
+      - REJECT
   # 节点选择：手动钉节点也在这里
   - name: "节点选择"
     type: select

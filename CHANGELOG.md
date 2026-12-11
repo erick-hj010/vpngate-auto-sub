@@ -2,6 +2,15 @@
 
 每条写清：改了什么、修的是哪个 bug、怎么验的。新的在上。
 
+## 2026-12-11 · 外部审查补三处（假 fail-closed / 健康检查误判 / Verge 文档）
+
+- **隐患 1（假 fail-closed）**：钉死组是单节点 fallback，Mihomo 在组内无一成员测活通过时回退硬连第一个成员，不是拒绝——钉死节点死了仍会反复撞死节点，「fail-closed」名不副实。
+  - 修法：钉死组末尾显式补 `REJECT`（`[钉死节点, REJECT]`）。同病一并处理：网关「自动切换」fallback、形态一模板「总出口」fallback 末尾都补 `REJECT`（全灭拒绝，不硬连、不漏直连）。url-test 组不补：它嵌在 fallback 内由外层 REJECT 兜底，且 REJECT 进测速组语义不明；形态三/四的 url-test 全灭时硬连首节点，流量仍走节点不泄漏，只是不通。
+- **隐患 2（健康检查误判）**：健康检查 `http://1.1.1.1/cdn-cgi/trace` 未配 `expected-status`（默认任意状态码算活），机场屏蔽/劫持 1.1.1.1 或家宽路由器截胡时任意回包都判活；且实测该 http 地址返回 301 跳 https。60 秒全量测活（`lazy: false`）还烧机场流量、易触发家宽宿主连接频率限制。
+  - 修法：全部健康检查（build_clash、harvest、三模板、proxy-provider）改 `https://1.1.1.1/cdn-cgi/trace`（实测 200，TLS 防截胡）+ `expected-status: 200` + `interval: 60→180`；`lazy: false` 保留——分组未被选中时也要发现死节点/逼钉死重拨，代价是后台测活流量，180 秒已摊薄。
+- **文档（Clash Verge 专节补齐）**：全局 Merge/Script 冲突提醒（排障先全关再逐个加回）；内核版本写清 OpenVPN 出站 v1.19.25 起、已验证 1.19.34、Verge 未真机验；TUN 栈推荐 system/mixed 不用 gvisor；`proxy-server-nameserver` 必须直连；更新订阅后重启内核排障。
+- **验证**：harvest 网关配置生成实跑，YAML 解析通过（钉死/自动切换组末尾 REJECT、健康检查 https+200+180+lazy false）；三模板占位符替换后 YAML 解析通过；脚本 py_compile 通过；全仓无旧健康检查设置残留。未验：REJECT 尾在真 Mihomo 上的全灭拒绝行为、Verge 真机导入、钉死 EOF 重拨体感——等 Issue #1 反馈者复测。
+
 ## 2026-12-11 · 前置连不上修复（Issue #1 实测反馈 + Clash Verge 桌面端）
 
 - **bug 1（DNS 死锁，Issue #1 第 1 条）**：健康检查地址是域名 `www.gstatic.com/generate_204`，而 DNS 经节点组解析；当前节点一死，DNS 跟着断，健康检查解析不了域名、永远发现不了死节点，自动池和钉死入口一起卡死。客户端模板（形态一/四）同病。

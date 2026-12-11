@@ -44,8 +44,9 @@ proxy-providers:
     path: ./airport.yaml
     health-check:
       enable: true
-      url: "http://1.1.1.1/cdn-cgi/trace"
-      interval: 60
+      url: "https://1.1.1.1/cdn-cgi/trace"
+      expected-status: 200
+      interval: 180
 
 proxies:
   # ---- 家宽节点（静态写入，来自 build_clash.py 的产出） ----
@@ -91,8 +92,9 @@ proxy-groups:
   # 前置：机场节点组，订阅由客户端自动定时拉取更新
   - name: "前置"
     type: url-test
-    url: "http://1.1.1.1/cdn-cgi/trace"
-    interval: 60
+    url: "https://1.1.1.1/cdn-cgi/trace"
+    expected-status: 200
+    interval: 180
     tolerance: 80
     lazy: false
     use:
@@ -100,8 +102,9 @@ proxy-groups:
   # 家宽出口：静态家宽节点，自动测速选活的
   - name: "家宽出口"
     type: url-test
-    url: "http://1.1.1.1/cdn-cgi/trace"
-    interval: 60
+    url: "https://1.1.1.1/cdn-cgi/trace"
+    expected-status: 200
+    interval: 180
     tolerance: 80
     lazy: false
     proxies:
@@ -110,12 +113,14 @@ proxy-groups:
   # 总出口：家宽优先，全灭降级机场直连
   - name: "总出口"
     type: fallback
-    url: "http://1.1.1.1/cdn-cgi/trace"
-    interval: 60
+    url: "https://1.1.1.1/cdn-cgi/trace"
+    expected-status: 200
+    interval: 180
     lazy: false
     proxies:
       - "家宽出口"
       - "前置"
+      - REJECT
   - name: "节点选择"
     type: select
     proxies:

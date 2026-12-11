@@ -368,8 +368,9 @@ proxies:
 proxy-groups:
   - name: "自动切换"
     type: url-test
-    url: "http://1.1.1.1/cdn-cgi/trace"
-    interval: 60
+    url: "https://1.1.1.1/cdn-cgi/trace"
+    expected-status: 200
+    interval: 180
     tolerance: 80
     lazy: false
     proxies:
