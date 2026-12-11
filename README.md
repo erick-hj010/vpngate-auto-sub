@@ -40,3 +40,7 @@ npx skills add erick-hj010/vpngate-auto-sub
 - 客户端内核必须 ≥ Mihomo 1.19.34，旧版不认 OpenVPN 节点、导入全红先升级客户端
 
 节点来源：VPN Gate（筑波大学公开学术项目）公开清单。IP 检测：ip-api.com（proxy/hosting 字段）。
+
+## More Agent Skills
+
+- [agent-temp-mail](https://github.com/erick-hj010/agent-temp-mail) — 给 AI 编程智能体用的零配置 Auth 端到端测试收件箱：自己建测试邮箱、等信、提取验证码，跑通 Supabase/Clerk/Resend 公网发信链路的 E2E 测试。`npx skills add erick-hj010/agent-temp-mail`
