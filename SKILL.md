@@ -1,7 +1,7 @@
 ---
 name: vpngate-home
-version: 0.4.0
-description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽出口（JP+KR 双池自动筛选/测活/换班/保鲜，每国一个钉死入口 fail-closed；俄泰小池备胎可选）。五种形态按家底选：机场合并、境外小机网关、海外直连、Cloudflare Worker 前置、Docker 网关。用户要日本/韩国住宅 IP、家宽出口、VPN Gate 节点池时使用。
+version: 0.5.0
+description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽出口（JP+KR 双池自动筛选/测活/换班/保鲜，每国一个钉死入口 fail-closed；俄泰小池备胎可选；可选 URnetwork 兜底出口，池全灭或需日韩以外国家时明示降级）。五种形态按家底选：机场合并、境外小机网关、海外直连、Cloudflare Worker 前置、Docker 网关。用户要日本/韩国住宅 IP、家宽出口、VPN Gate 节点池时使用。
 ---
 
 # vpngate-home：日韩家宽技能包
@@ -10,7 +10,7 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽
 
 本文件写给执行者：任何有 shell、文件读写和网络访问能力的智能体都能照此执行；人也可以照着手动做。默认日韩双池（JP,KR）。
 
-**覆盖边界（先说清）**：本技能覆盖日本、韩国两国（VPN Gate 清单里这两国志愿者池够厚：2026-12-12 实查 JP 志愿者 29 个、KR 38 个）；俄罗斯、泰国是小池备胎（同日实查 RU 8 个、TH 4 个），`--country JP,KR,RU,TH` 可选加入，池薄、换班空间小。其他国家不在本技能覆盖范围——清单里节点为零或个位数，构不成池，不要硬凑。
+**覆盖边界（先说清）**：本技能覆盖日本、韩国两国（VPN Gate 清单里这两国志愿者池够厚：2026-12-12 实查 JP 志愿者 29 个、KR 38 个）；俄罗斯、泰国是小池备胎（同日实查 RU 8 个、TH 4 个），`--country JP,KR,RU,TH` 可选加入，池薄、换班空间小。其他国家 VPN Gate 清单里节点为零或个位数，构不成池，不要硬凑——需要其他国家或池全灭兜底，走下方可选的「兜底出口（URnetwork）」。
 
 ## 安全说明（审查者先读）
 
@@ -24,7 +24,8 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽
 - **流量经志愿者节点**：产品本身。节点运营者能看到目标 IP，与任何 VPN 服务商相同；正常流量已有 TLS。我们不运营不监控节点，只测活。
 - **不可信输入防护**：节点配置来自公开清单按敌意输入处理——测活前剔除 `script-security`/`up`/`plugin`/`management` 等危险 OpenVPN 指令，openvpn 强制 `--script-security 0`；清单只走 HTTPS；钉死入口经 `https://api.ipify.org` 校验真实出口；组全灭 `REJECT` 不漏直连；主机名白名单清洗防 YAML 注入。
 - **唯一明文 HTTP**：ip-api.com 批量查候选节点 IP 排位（免费档），只发节点 IP、无用户数据无凭据，只影响排位。
-- **不做什么**：不收集/上传/回传用户数据，无后门无远程控制不自我更新，不注册账号不收集凭据，不承诺解锁流媒体或过风控（志愿者 IP 在公开清单上可能被标记）。
+- **可选 URnetwork 兜底**：使用者自愿注册自己的 URnetwork 账号、把托管代理 URL 存本地 `0600` 文件；脚本只读该文件生成兜底出口，凭据不进仓库不外发。不注册则完全不启用。
+- **不做什么**：不收集/上传/回传用户数据，无后门无远程控制不自我更新，不代注册账号不收集凭据，不承诺解锁流媒体或过风控（志愿者 IP 在公开清单上可能被标记）。
 
 ## 先懂这几件事
 
@@ -318,6 +319,25 @@ docker run -d --name vpngate-gw --restart unless-stopped \
   -v vpngate-data:/data vpngate-gw
 ```
 
+## 兜底出口（可选）：URnetwork
+
+日韩双池是主力（快、能钉死）；URnetwork 是**稳定因素**，不是替代：池全灭时不至于断线，需要日韩以外国家时有出口。代价写清：慢（实测约 0.57 Mbps 量级，只配小流量）、出口 IP 不钉死会漂、个别提供者是机房网段。**钉死活（注册/登录）永不走 UR**——钉死入口与每国自动组里都没有它，它只坐在总自动 fallback 末尾、`REJECT` 之前：池子活着时轮不到它，全灭才明示降级切过去，再不行 `REJECT` 不漏直连。不注册就跳过本节，主力不受影响。
+
+现行口径（2026-12-12 核 ur.io 官方页）：免费档每天 30 GiB、**1 个**活跃 HTTPS 托管代理（旧口径 5 个已变）、免绑卡免 KYC；SOCKS5/WireGuard 是 Pro（$5/月）。出口经社区提供者家庭连接，多国可选。官方页：https://ur.io/products 、https://ur.io/docs/hosted-proxies 。
+
+### 注册与拿凭据（智能体带使用者做）
+
+1. 打开 https://ur.io 注册：邮箱＋密码即可（也支持手机、Google、Apple、钱包、免资料 Instant Account）。使用者只给邮箱、点验证码/确认邮件；密码由使用者自己定，智能体不保存账号密码。
+2. 登录后进 **Proxies**（https://ur.io/app/proxies ）→ **Create proxy** → 类型选 **HTTPS**（免费档；SOCKS5 带 Pro 徽标别选）→ 选地点（国家/地区/城市，或 Best available）→ **Create HTTPS proxy**。
+3. 复制代理 URL，形如 `https://<token>.<host>:<port>`。**URL 即凭据**（token 是唯一凭证）：存成本地文件并 `chmod 600`，不进仓库、不发聊天、不写日志。泄露就在 ur.io 删掉该代理重建。
+4. 顺手确认不把自己变出口：账号设置里 Provide 保持关闭/Never（装 App 不会自动当出口，Android 默认关；确认一遍不吃亏）。
+
+### 接入（五种形态通用）
+
+- 订阅/合并形态：`build_clash.py --ur-proxy-file <0600文件> --check-ur`（或环境变量 `VPNGATE_UR_PROXY`；`--no-ur` 强制不用）。`--check-ur` 先经 UR 出口查 ip-api：`hosting=true` 直接中止生成不覆盖旧订阅，换个地点重建代理再试；`proxy=true` 只警告（公开出口常见）。
+- 网关/Docker 形态：把 URL 文件放网关目录 `ur-proxy.txt`（`chmod 600`），harvest 每轮自动读取（或 `--ur-proxy-file` 指定、`--no-ur` 关闭）。每轮先验出口纯净度：`hosting=true` 本轮丢弃 UR、只剩池子＋`REJECT` 并记日志；验不过（unknown）保留。接入后多一个 **UR 入口**（默认端口 2055，`--ur-port` 可改，安全组/端口映射记得放行），客户端文件 `client-ur.yaml`，密码 `sspass-ur.txt`（0600）。
+- 切 UR 前的纪律：它是降级不是升级。自动池全灭切过去后，速度慢、IP 可能漂移，适合查资料、比价、临时顶上；注册登录等钉死池恢复，或手动选 UR 入口时心里清楚 IP 不保证连贯。
+
 ## 客户端：Clash Verge（桌面端）注意事项
 
 文档其余部分以手机端 FlClash 为例，桌面端 Clash Verge Rev 同样可用（内置 Mihomo 内核），但有几个坑（以下 Verge 条目尚未在真机验证，来自 Issue #1 反馈与外部审查）：
@@ -375,6 +395,9 @@ docker run -d --name vpngate-gw --restart unless-stopped \
 | 形态五：容器在跑但手机连不上入口 | 查端口映射三处对齐：compose `ports` 左侧宿主机端口（含韩国钉死 2054）、环境变量 `SS_PORT`/`PIN_PORT`、云安全组放行端口；再看 `docker compose logs` 里 Mihomo 是否真起来了 |
 | 形态五：重建容器后密码变了、手机要重新导入 | 数据卷没挂或卷被删：`/data` 必须挂命名卷，密码与账本都在里面 |
 | 形态五：收割日志正常但出口一直是旧节点 | 入口脚本没在收割后重启 Mihomo，或收割漏加 `--no-restart` 在容器里调 systemctl 失败。照形态五的 entrypoint 示例改 |
+| UR 兜底没生效/自动池全灭直接断 | 查 UR 文件在不在（订阅形态 `--ur-proxy-file`、网关 `<dir>/ur-proxy.txt`，0600）、URL 形状对不对；网关看 `harvest.log` 的 `UR exit check` 行，`hosting` 本轮会被丢弃，换地点重建代理 |
+| UR 入口连不上、日韩入口正常 | 2055 端口漏放行/漏映射，或 UR 免费额度当天用完（30 GiB/天，UTC 零点重置），或代理被删/闲置约 30 天被回收，去 ur.io Proxies 页确认还在 |
+| 出口突然变慢、IP 不是日韩 | 多半池全灭已降级切 UR（明示降级，属设计）。看日志池计数，池恢复后自动切回；注册登录别在这时做 |
 | 形态四：Worker 部署成功但一连就断 | 多半是手动粘贴/手敲代码时抄错了字符。改用 `scripts/deploy_worker.py` 接口推送，或整段重新粘贴模板代码 |
 
 ## 附：脚本速查
@@ -382,10 +405,11 @@ docker run -d --name vpngate-gw --restart unless-stopped \
 **scripts/build_clash.py**——订阅生成器（形态一、三用，形态二的备胎层也由它产出）
 
 ```
-python3 scripts/build_clash.py [--country JP,KR] [--out vpngate-jp-kr.yaml] [--top-n 8] [--min-main 3] [--csv 快照文件] [--tcp-only]
+python3 scripts/build_clash.py [--country JP,KR] [--out vpngate-jp-kr.yaml] [--top-n 8] [--min-main 3] [--csv 快照文件] [--tcp-only] [--ur-proxy-file <0600文件>] [--check-ur] [--no-ur]
 ```
 
 - `--country` 国家代码逗号列表，默认 `JP,KR` 双池（每国一组 `自动切换-<CC>`，总 `自动切换` fallback 日优先）；`JP,KR,RU,TH` 加俄泰备胎小池；单代码即旧版单池。`--top-n` 每国主池数量，默认 8；`--min-main` 主池最低线，默认 3，机房备胎只补到这条线；`--csv` 读本地清单快照（离线调试），不给则在线拉官方清单，拉取失败直接报错退出；`--tcp-only` 剔除 `proto: udp` 节点（前置带不了 UDP 时用：形态四必加，形态一默认加、确认机场支持 UDP 转发才可省）
+- `--ur-proxy-file`/`--ur-proxy`/`VPNGATE_UR_PROXY`：可选 URnetwork 兜底出口（见「兜底出口」节），坐总 fallback 末尾 `REJECT` 前；`--check-ur` 生成前验出口纯净度，`hosting=true` 中止；`--no-ur` 强制不用。无 UR 配置时与旧版一致
 - 环境变量：`VPNGATE_IP_CHECK=0` 关掉 IP 检测退回纯评分排序；`VPNGATE_IP_CHECK_BUDGET` 检测时间预算秒数，默认 25。检测结果本地缓存 6 小时
 - 输出：stdout 只给一行 JSON 摘要，其余诊断走 stderr；写文件先写临时文件再原子替换
 
@@ -407,11 +431,12 @@ python3 scripts/harvest.py --dir <工作目录> --mihomo <mihomo 二进制路径
   --service <systemd 服务名> --public-host <公网 IP 或域名> \
   [--country JP,KR] [--ss-port 443] [--pin-port 2053] [--pin-ports 2053,2054] [--top-n 8] \
   [--concurrency 4] [--test-timeout 25] [--ss-password <密码>] \
-  [--pin-password <密码>] [--no-restart]
+  [--pin-password <密码>] [--no-restart] [--ur-proxy-file <0600文件>] [--ur-port 2055] [--no-ur]
 ```
 
 - 工作目录里维护：`config.yaml`（生产配置）、`harvest_state.json`（判活账本＋`pinned_by_country` 每国钉死记录）、`harvest.log`、`sspass.txt` / `sspass-pinned.txt` / `sspass-pinned-kr.txt`（密码，0600）、`client.yaml` / `client-pinned-jp.yaml` / `client-pinned-kr.yaml`（交付给使用者的客户端配置）
 - `--country` 默认 `JP,KR` 双池；`--pin-port` 是第一国钉死端口、其余国家连续顺延（JP 2053、KR 2054），`--pin-ports` 显式逐国指定；`--pin-password` 只管第一国，其余国家密码文件自动生成
 - 密码不给参数时：有文件读文件，没有就随机生成、打印一次并存文件
+- UR 兜底：默认读 `<dir>/ur-proxy.txt`（存在即启用，0600），`--ur-proxy-file` 指定、`--no-ur` 关闭；每轮验出口纯净度，`hosting=true` 本轮丢弃；UR 入口默认 2055（`--ur-port`），客户端 `client-ur.yaml`、密码 `sspass-ur.txt`
 - `--no-restart`：只校验＋换配置，不动服务（非 systemd 环境用，形态五容器内必加，重启 Mihomo 由入口脚本做）
 - 依赖：python3、openvpn 二进制、Mihomo ≥ 1.19.34、curl（生产路径实测用）

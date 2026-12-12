@@ -1,8 +1,8 @@
 # vpngate-home: Japan/Korea Residential Exit Skill Pack
 
-[中文](README.md) | English · Version v0.4.0
+[中文](README.md) | English · Version v0.5.0
 
-Turn VPN Gate's public volunteer nodes into Japan/Korea residential-broadband exits you can actually keep using: JP+KR dual pools are screened automatically, liveness-tested, rotated when nodes die, and kept fresh on a schedule, with one pinned entry per country. Exit IPs are real household broadband lines in Japan/Korea, not datacenters. Coverage is Japan and Korea (Russia/Thailand thin spare pools optional); other countries are out of scope. This repository is a skill pack — written for an AI agent to execute, usable by hand too. It contains only scripts and templates: no node data, no ready-made subscription.
+Turn VPN Gate's public volunteer nodes into Japan/Korea residential-broadband exits you can actually keep using: JP+KR dual pools are screened automatically, liveness-tested, rotated when nodes die, and kept fresh on a schedule, with one pinned entry per country. Exit IPs are real household broadband lines in Japan/Korea, not datacenters. Coverage is Japan and Korea (Russia/Thailand thin spare pools optional), plus an optional URnetwork fallback exit: when every pool is down or you need another country, traffic degrades explicitly to URnetwork (free email sign-up, 30 GiB/day free tier; slow, exit IP not pinned, never used for pinned sign-up/login work). This repository is a skill pack — written for an AI agent to execute, usable by hand too. It contains only scripts and templates: no node data, no ready-made subscription.
 
 ## Install
 
@@ -45,7 +45,7 @@ Templates live in `templates/`: subscription-merge config, gateway config, Worke
 | Nothing (mainland network only) | 4. Worker front | A small program on a free Cloudflare account acts as the front hop — no server, no subscription, no card |
 | An overseas VPS with Docker (don't want to pollute the host) | 5. Docker gateway | Mode 2 packaged into a container; the host keeps only the container and a data volume |
 
-Modes 2 and 5 give you three entries: an **auto-pool entry** for everyday use (nodes rotate, IP and even country may drift) and **one pinned entry per country** (JP and KR; each points at a single node, fail-closed: if that node dies the connection drops instead of silently switching IPs or countries). Modes 1, 3, and 4 have no pinned entry — pin a node manually in the group before any sign-up or login, and don't switch mid-task.
+Modes 2 and 5 give you three entries: an **auto-pool entry** for everyday use (nodes rotate, IP and even country may drift) and **one pinned entry per country** (JP and KR; each points at a single node, fail-closed: if that node dies the connection drops instead of silently switching IPs or countries). With UR configured, gateway modes gain a fourth UR entry (default port 2055). Modes 1, 3, and 4 have no pinned entry — pin a node manually in the group before any sign-up or login, and don't switch mid-task.
 
 ## Client support
 
@@ -62,6 +62,7 @@ Modes 2 and 5 give you three entries: an **auto-pool entry** for everyday use (n
 ## Boundaries and honest limits
 
 - **Nodes are volunteers' home PCs.** They shut down without notice. A single node is unreliable by nature; the pool, liveness testing, and rotation exist precisely because of that. The usable pool is thin — out of ~30 Japanese candidates in a round, typically only ~8 make it in; the Korean pool is thicker (38 volunteers, 16 clean by ip-api on 2026-12-12, vs 5 clean for Japan). That's inherent to a free public source.
+- **Optional URnetwork fallback (v0.5.0).** Register your own free URnetwork account (email + password, no card/KYC), create one HTTPS hosted proxy (free tier: 30 GiB/day, 1 active proxy as of 2026-12-12), store its URL in a local `0600` file. It sits at the tail of the auto fallback, before `REJECT`: pools carry traffic while alive, UR only when all pools are down, then reject — never a silent leak. Exit purity is checked via ip-api (`hosting=true` drops/aborts). Slow (~0.57 Mbps class) and IP drifts, so it is a stability tier, not a replacement. Skip it and nothing changes. Details in SKILL.md (Chinese), official pages: https://ur.io/products and https://ur.io/docs/hosted-proxies .
 - **Coverage is Japan/Korea.** Those are the two countries whose volunteer pools are thick enough (live count 2026-12-12: JP 29 volunteers, KR 38; Russia 8 and Thailand 4 work as thin spare pools via `--country JP,KR,RU,TH`). Other countries have zero-to-single-digit nodes in the list and cannot form a pool.
 - **The node list is public, and IPs get flagged.** VPN Gate is a public academic project (University of Tsukuba); its node list is open, and risk databases ingest it. The `public-vpn` segment (the university's shared relays, tens of thousands of users per IP) is heavily flagged and is kept only as a last-resort fallback. Even clean-looking residential IPs can score anywhere from "very pure" to medium risk depending on the checker. Don't treat a pool IP as a long-term identity, and don't expect streaming unlocks — no such promise is made.
 - **Pinned-entry dropouts are mitigated, not cured.** Mihomo's OpenVPN outbound can be dropped by the peer after roughly a minute; the pinned entry now sits behind a single-node fallback group with health checks that force a redial, but a short stall is still possible. This is a workaround, not a root fix.

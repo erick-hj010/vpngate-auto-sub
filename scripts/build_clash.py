@@ -33,7 +33,7 @@ atomically (.tmp + os.replace). stdout carries only the JSON summary; all
 diagnostics go to stderr.
 """
 import argparse, base64, csv, hashlib, io, re, sys, json, os, time
-import urllib.request, urllib.error
+import urllib.request, urllib.error, urllib.parse
 
 # HTTPS only, deliberately no plain-HTTP fallback: list contents are not
 # just displayed -- harvest.py feeds node configs to a real openvpn binary
@@ -47,6 +47,7 @@ CAND_EXTRA = 6              # candidate net = TOP_N + CAND_EXTRA, so demotion ha
 BATCH_MAX = 100             # ip-api /batch hard limit per request
 CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ip_check_cache.json")
 CACHE_TTL = 6 * 3600
+UR_PROXY_NAME = "UR兜底"  # optional URnetwork hosted-proxy fallback (v0.5.0)
 
 CHECK_ENABLED = os.environ.get("VPNGATE_IP_CHECK", "1") != "0"
 CHECK_BUDGET = float(os.environ.get("VPNGATE_IP_CHECK_BUDGET")
@@ -193,6 +194,110 @@ def ip_check(ips):
         print("WARN: IP check partial (some IPs unknown); unknown IPs rank between "
               "clean and flagged", file=sys.stderr)
     return verdicts, degraded, elapsed
+
+
+# ---------------- optional URnetwork fallback exit (v0.5.0) ----------------
+# URnetwork (ur.io) free plan: 30 GiB/day, ONE active HTTPS hosted proxy,
+# exits through community providers in many countries. It is the STABILITY
+# tier only: slow, exit IP not pinned, some providers sit on hosting
+# networks. The JP/KR pools stay primary; UR sits at the tail of the auto
+# fallback, before REJECT, so it carries traffic only when every pool is
+# down (explicit degradation, never a silent IP jump for pinned work --
+# pinned entries never route via UR). No UR config = v0.4 behavior exactly.
+# The proxy URL carries its token as the only credential: treat it like a
+# password, keep it in a 0600 file, never commit it.
+
+def parse_ur_proxy(url):
+    """Parse an URnetwork hosted-proxy URL into Mihomo fields.
+    Accepts https://<token>.<host>:<port> (every plan) and
+    socks5h://<token>:x@<host>:<port> (UR Pro). Raises ValueError with a
+    token-free message on anything else."""
+    url = str(url or "").strip()
+    u = urllib.parse.urlsplit(url)
+    if u.scheme == "https" and u.hostname and u.port:
+        return {"type": "http", "server": u.hostname, "port": u.port,
+                "tls": True, "username": None, "password": None}
+    if u.scheme in ("socks5h", "socks5") and u.hostname and u.port and u.username:
+        return {"type": "socks5", "server": u.hostname, "port": u.port,
+                "tls": False, "username": urllib.parse.unquote(u.username),
+                "password": urllib.parse.unquote(u.password or "x")}
+    raise ValueError("unrecognized UR proxy URL shape (want "
+                     "https://<token>.<host>:<port> or "
+                     "socks5h://<token>:x@<host>:<port>)")
+
+
+def ur_proxy_block(url):
+    """Mihomo proxy block for the UR fallback exit."""
+    f = parse_ur_proxy(url)
+    lines = ['  - name: "%s"' % UR_PROXY_NAME,
+             "    type: %s" % f["type"],
+             "    server: %s" % f["server"],
+             "    port: %d" % f["port"]]
+    if f["username"]:
+        lines.append('    username: "%s"' % f["username"])
+        lines.append('    password: "%s"' % f["password"])
+    if f["tls"]:
+        lines.append("    tls: true")
+        lines.append("    sni: %s" % f["server"])
+    lines.append("    udp: false")
+    return "\n".join(lines)
+
+
+def load_ur_proxy(cli_url=None, cli_file=None, default_file=None):
+    """Resolve the optional UR proxy URL: --ur-proxy > $VPNGATE_UR_PROXY >
+    --ur-proxy-file > default_file (harvest: <dir>/ur-proxy.txt if present).
+    Returns the URL string or None. Warns if the file is group/world
+    readable -- the URL is a credential."""
+    if cli_url:
+        return cli_url.strip()
+    env = os.environ.get("VPNGATE_UR_PROXY", "").strip()
+    if env:
+        return env
+    path = cli_file or default_file
+    if path and os.path.exists(path):
+        try:
+            mode = os.stat(path).st_mode & 0o777
+            if mode & 0o077:
+                print("WARN: UR proxy file %s is mode %o; chmod 600 it "
+                      "(the URL is a credential)" % (path, mode),
+                      file=sys.stderr)
+        except OSError:
+            pass
+        with open(path) as fh:
+            for line in fh:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    return line
+    return None
+
+
+def check_ur_exit(url, timeout=20):
+    """Purity-check the UR exit before trusting it as fallback: fetch the
+    exit IP through the proxy, then ip-api hosting/proxy verdict.
+    Returns (status, detail): status in {"clean","proxy","hosting",
+    "unknown"}. HTTPS proxies only (stdlib has no SOCKS client); SOCKS5
+    returns unknown. Never raises, never logs the token."""
+    f = parse_ur_proxy(url)
+    if f["type"] != "http":
+        return "unknown", "socks5 exit not checked (no stdlib socks client)"
+    try:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": url, "https": url}))
+        req = urllib.request.Request(
+            "http://ip-api.com/json/?fields=status,query,countryCode,proxy,hosting",
+            headers={"User-Agent": "Mozilla/5.0"})
+        with opener.open(req, timeout=timeout) as resp:
+            d = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if d.get("status") != "success":
+            return "unknown", "ip-api via UR proxy: %s" % d.get("status")
+        detail = "exit %s (%s) proxy=%s hosting=%s" % (
+            d.get("query"), d.get("countryCode"),
+            d.get("proxy"), d.get("hosting"))
+        if d.get("hosting"):
+            return "hosting", detail
+        return ("proxy" if d.get("proxy") else "clean"), detail
+    except Exception as e:
+        return "unknown", "UR exit check failed: %s" % type(e).__name__
 
 
 def parse_ovpn(b64):
@@ -379,10 +484,34 @@ def main():
                          "top up to this (default: 3)")
     ap.add_argument("--csv", default=None,
                     help="local VPN Gate CSV snapshot to read instead of fetching online")
+    ap.add_argument("--ur-proxy", default=None,
+                    help="optional URnetwork hosted-proxy URL as fallback exit "
+                         "(or $VPNGATE_UR_PROXY); tail of auto fallback, before REJECT")
+    ap.add_argument("--ur-proxy-file", default=None,
+                    help="file holding the UR proxy URL (keep mode 0600)")
+    ap.add_argument("--check-ur", action="store_true",
+                    help="purity-check the UR exit (ip-api hosting/proxy) before "
+                         "generating; hosting=true exit aborts generation")
+    ap.add_argument("--no-ur", action="store_true",
+                    help="ignore any UR proxy config (env/file)")
     ap.add_argument("--tcp-only", action="store_true",
                     help="drop proto: udp nodes (needed when the dialer front cannot carry UDP, e.g. form 4 Worker front)")
     args = ap.parse_args()
 
+    ur_url = None if args.no_ur else load_ur_proxy(args.ur_proxy, args.ur_proxy_file)
+    if ur_url:
+        try:
+            parse_ur_proxy(ur_url)
+        except ValueError as e:
+            print("ERROR: %s" % e, file=sys.stderr); return 1
+        if args.check_ur:
+            status, detail = check_ur_exit(ur_url)
+            print("UR exit check: %s (%s)" % (status, detail), file=sys.stderr)
+            if status == "hosting":
+                print("ERROR: UR exit is on a hosting network; pick another "
+                      "location/proxy on ur.io, config not overwritten",
+                      file=sys.stderr)
+                return 1
     countries = parse_countries(args.country)
     if not countries:
         print("ERROR: no country given", file=sys.stderr); return 1
@@ -404,10 +533,13 @@ def main():
 
     # Empty-pool fuse: never overwrite a good subscription with an empty one.
     # A single empty country in a multi-pool run degrades to the rest, loudly.
-    if not all_names:
+    if not all_names and not ur_url:
         print("ERROR: no usable nodes for %s; keeping previous %s untouched"
               % (",".join(countries), out_path), file=sys.stderr)
         return 1
+    if not all_names:
+        print("WARN: pools empty; config carries UR fallback only",
+              file=sys.stderr)
     for country in countries:
         if not per_country[country]:
             print("WARN: country %s pool empty this run; config carries the rest"
@@ -435,6 +567,7 @@ def main():
     proxies:
 %s""" % (gname, group_list(names)))
     if not single and len(auto_names) > 1:
+        members = auto_names + ([UR_PROXY_NAME] if ur_url else [])
         groups.append("""  - name: "自动切换"
     type: fallback
     url: "https://1.1.1.1/cdn-cgi/trace"
@@ -443,13 +576,30 @@ def main():
     lazy: false
     proxies:
 %s
-      - REJECT""" % group_list(auto_names))
+      - REJECT""" % group_list(members))
     if len(auto_names) == 1 and auto_names[0] != "自动切换":
         # one country came up empty: keep the DNS-referenced group name
         groups[0] = groups[0].replace('name: "%s"' % auto_names[0],
                                       'name: "自动切换"', 1)
         auto_names = ["自动切换"]
-    sel_members = ["自动切换"] + [g for g in auto_names if g != "自动切换"]
+    if ur_url and (single or len(auto_names) <= 1):
+        # single-pool (or one pool empty / UR-only): wrap pool + UR in a
+        # fallback so UR carries only when the pool is down, REJECT last
+        members = (["自动切换"] if auto_names else []) + [UR_PROXY_NAME]
+        groups.append("""  - name: "自动切换总"
+    type: fallback
+    url: "https://1.1.1.1/cdn-cgi/trace"
+    expected-status: 200
+    interval: 180
+    lazy: false
+    proxies:
+%s
+      - REJECT""" % group_list(members))
+    sel_members = (["自动切换总"] if ur_url and (single or len(auto_names) <= 1)
+                   else ["自动切换"] if auto_names else [UR_PROXY_NAME])
+    sel_members += [g for g in auto_names if g not in sel_members]
+    if ur_url and UR_PROXY_NAME not in sel_members:
+        sel_members.append(UR_PROXY_NAME)
     groups.append("""  - name: "节点选择"
     type: select
     proxies:
@@ -483,7 +633,8 @@ proxy-groups:
 
 rules:
   - MATCH,节点选择
-""" % ("\n".join(all_proxies), "\n".join(groups))
+""" % ("\n".join(all_proxies + ([ur_proxy_block(ur_url)] if ur_url else [])),
+       "\n".join(groups))
 
     tmp_out = "%s.tmp.%d" % (out_path, os.getpid())
     try:
@@ -506,6 +657,7 @@ rules:
         "countries": countries,
         "country": countries[0] if single else ",".join(countries),
         "out": out_path,
+        "ur_fallback": bool(ur_url),
         "ip_check": {
             "sources": ["ip-api.com/batch (proxy/hosting)"],
             "degraded": degraded_any,

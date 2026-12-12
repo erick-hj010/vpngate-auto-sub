@@ -87,6 +87,8 @@ SS_PORT = 443
 PIN_PORT = 2053
 PUBLIC_HOST = "YOUR_SERVER_ADDRESS"
 NO_RESTART = False
+UR_URL = None      # optional URnetwork fallback proxy URL (v0.5.0)
+UR_PORT = 2055     # UR-entry listener port when UR_URL is set
 
 
 def log(msg):
@@ -323,7 +325,7 @@ def _fallback_group(name, members):
 
 
 def build_gateway_config(pref_by_country, backup_blocks, backup_names,
-                         pins, ss_pw, pin_pws):
+                         pins, ss_pw, pin_pws, ur_block=None, ur_pw=None):
     """pref_by_country: country -> (blocks, names); pins: country -> pin
     node name; pin_pws: country -> pinned listener password."""
     groups, pref_blocks_all, all_names = [], [], []
@@ -345,11 +347,16 @@ def build_gateway_config(pref_by_country, backup_blocks, backup_names,
     if backup_names:
         groups.append(urltest_group("备胎组", backup_names))
         all_names += backup_names
+    # UR fallback (v0.5.0): tail of the TOTAL auto fallback only, before
+    # the REJECT _fallback_group appends. Per-country groups and pinned
+    # groups never carry UR -- pinned work must not drift IP.
+    ur_tail = [bc.UR_PROXY_NAME] if ur_block else []
     if len(COUNTRIES) == 1:
-        members = ["优选"] + (["备胎组"] if backup_names else [])
+        members = ["优选"] + (["备胎组"] if backup_names else []) + ur_tail
         groups.append(_fallback_group("自动切换", members))
     elif auto_country_groups:
-        groups.append(_fallback_group("自动切换", auto_country_groups))
+        groups.append(_fallback_group("自动切换",
+                                      auto_country_groups + ur_tail))
     for country in COUNTRIES:
         pin_name = pins.get(country)
         if not pin_name:
@@ -365,6 +372,8 @@ def build_gateway_config(pref_by_country, backup_blocks, backup_names,
            "    proxies:",
            "      - \"自动切换\""]
     sel += ["      - \"%s\"" % g for g in auto_country_groups]
+    if ur_block:
+        sel.append("      - \"%s\"" % bc.UR_PROXY_NAME)
     sel += ["      - \"%s\"" % n for n in all_names]
     groups.append("\n".join(sel))
 
@@ -387,9 +396,18 @@ def build_gateway_config(pref_by_country, backup_blocks, backup_names,
                       "    udp: false",
                       "    proxy: \"钉死%s\"" % _suffix(country)]
 
+    if ur_block and ur_pw:
+        listeners += ["  - name: ur-ss",
+                      "    type: shadowsocks",
+                      "    port: %d" % UR_PORT,
+                      "    cipher: chacha20-ietf-poly1305",
+                      "    password: \"%s\"" % ur_pw,
+                      "    udp: false",
+                      "    proxy: \"%s\"" % bc.UR_PROXY_NAME]
     return ("mixed-port: 7890\nallow-lan: false\nmode: rule\n"
             "log-level: info\nipv6: false\n" + GW_DNS + "\nproxies:\n"
-            + "\n".join(pref_blocks_all + backup_blocks)
+            + "\n".join(pref_blocks_all + backup_blocks
+                         + ([ur_block] if ur_block else []))
             + "\n\nproxy-groups:\n" + "\n".join(groups)
             + "\n\nrules:\n  - MATCH,节点选择\n\n"
             + "\n".join(listeners) + "\n")
@@ -459,7 +477,7 @@ GW_DNS = 'dns:\n  enable: true\n  listen: 127.0.0.1:1053\n  ipv6: false\n  enhan
 CL_DNS = 'dns:\n  enable: true\n  ipv6: false\n  enhanced-mode: fake-ip\n  fake-ip-range: 198.18.0.1/16\n  nameserver:\n    - https://8.8.8.8/dns-query#节点选择\n    - https://1.1.1.1/dns-query#节点选择\n  default-nameserver:\n    - 223.5.5.5\n'
 
 
-def write_client_files(ss_pw, pin_pws):
+def write_client_files(ss_pw, pin_pws, ur_pw=None):
     label = COUNTRIES[0] if len(COUNTRIES) == 1 else "日韩"
     auto = """mixed-port: 7890
 allow-lan: false
@@ -498,6 +516,14 @@ rules:
             # legacy filename keeps pointing at the first country's pin
             with open(os.path.join(DIR, "client-pinned.yaml"), "w") as f:
                 f.write(pinned)
+    if ur_pw:
+        ur_client = auto.replace("%s家宽网关" % label, "UR兜底出口")
+        ur_client = ur_client.replace("port: %d" % SS_PORT,
+                                      "port: %d" % UR_PORT)
+        ur_client = ur_client.replace('password: "%s"' % ss_pw,
+                                      'password: "%s"' % ur_pw)
+        with open(os.path.join(DIR, "client-ur.yaml"), "w") as f:
+            f.write(ur_client)
     if PUBLIC_HOST == "YOUR_SERVER_ADDRESS":
         log("WARN: --public-host not set; client files carry the "
             "YOUR_SERVER_ADDRESS placeholder -- set it before handing "
@@ -812,11 +838,14 @@ def run(args):
             % ",".join(pref_by_country))
 
     # --- backup tier: standard product's public-vpn nodes + spares ---
+    # backup tier must stay pure VPN Gate: strip UR env so the standard
+    # product never carries the fallback exit into the spare pool
+    env = {k: v for k, v in os.environ.items() if k != "VPNGATE_UR_PROXY"}
     r = subprocess.run([sys.executable,
                         os.path.join(SCRIPT_DIR, "build_clash.py"),
                         "--country", ",".join(COUNTRIES),
-                        "--out", STD_POOL],
-                       capture_output=True, text=True)
+                        "--out", STD_POOL, "--no-ur"],
+                       capture_output=True, text=True, env=env)
     if r.returncode != 0:
         log("FAIL: build_clash.py failed; keeping old config. %s"
             % (r.stderr or "")[:300])
@@ -840,11 +869,23 @@ def run(args):
         explicit = args.pin_password if country == COUNTRIES[0] else None
         pin_pws[country] = get_password(os.path.join(DIR, fname),
                                         explicit, "pinned-%s" % country)
+    ur_block = ur_pw = None
+    if UR_URL:
+        status, detail = bc.check_ur_exit(UR_URL)
+        log("UR exit check: %s (%s)" % (status, detail))
+        if status == "hosting":
+            log("WARN: UR exit on hosting network this round; "
+                "dropping UR fallback, pools + REJECT only")
+        else:
+            ur_block = bc.ur_proxy_block(UR_URL)
+            ur_pw = get_password(os.path.join(DIR, "sspass-ur.txt"),
+                                 None, "ur")
     text = build_gateway_config(pref_by_country, backup_blocks,
-                                backup_names, pins, ss_pw, pin_pws)
+                                backup_names, pins, ss_pw, pin_pws,
+                                ur_block, ur_pw)
     with open(NEWCFG, "w", encoding="utf-8") as f:
         f.write(text)
-    write_client_files(ss_pw, pin_pws)
+    write_client_files(ss_pw, pin_pws, ur_pw)
     label = COUNTRIES[0] if len(COUNTRIES) == 1 else "日韩"
     log("client entry (auto pool): %s"
         % ss_link("%s家宽网关" % label, ss_pw, SS_PORT))
@@ -854,6 +895,9 @@ def run(args):
                 % (country, ss_link("%s家宽钉死" % country,
                                     pin_pws[country], PIN_PORTS[country])))
 
+    if ur_pw:
+        log("client entry (UR fallback): %s"
+            % ss_link("UR兜底出口", ur_pw, UR_PORT))
     ok = activate()
     # keep legacy "pinned" pointing at first country's pin for old tooling
     first_pin = state.get("pinned_by_country", {}).get(COUNTRIES[0])
@@ -875,6 +919,7 @@ def main():
     global DIR, STATE_PATH, LOG_PATH, CONFIG, NEWCFG, STD_POOL
     global MIHOMO, SERVICE, COUNTRIES, TOP_N, CONCURRENCY, TEST_TIMEOUT
     global SS_PORT, PIN_PORT, PIN_PORTS, PUBLIC_HOST, NO_RESTART
+    global UR_URL, UR_PORT
     ap = argparse.ArgumentParser(
         description="Harvest-tested VPN Gate pool builder for a Mihomo "
                     "gateway (see ../SKILL.md).")
@@ -914,6 +959,15 @@ def main():
     ap.add_argument("--public-host", default="YOUR_SERVER_ADDRESS",
                     help="gateway public IP/domain written into the client "
                          "files and ss:// links")
+    ap.add_argument("--ur-proxy-file", default=None,
+                    help="file holding the optional URnetwork hosted-proxy "
+                         "URL (default: <dir>/ur-proxy.txt if present, "
+                         "keep mode 0600; or $VPNGATE_UR_PROXY)")
+    ap.add_argument("--ur-port", type=int, default=2055,
+                    help="UR-entry listener port when UR is configured "
+                         "(default: 2055)")
+    ap.add_argument("--no-ur", action="store_true",
+                    help="ignore any UR proxy config (env/file)")
     ap.add_argument("--top-n", type=int, default=8,
                     help="preferred pool size per country (default: 8)")
     ap.add_argument("--concurrency", type=int, default=4,
@@ -949,8 +1003,20 @@ def main():
     else:
         ports = [PIN_PORT + i for i in range(len(COUNTRIES))]
     PIN_PORTS = dict(zip(COUNTRIES, ports))
-    if len(set(ports + [SS_PORT])) != len(ports) + 1:
-        log("ERROR: listener ports collide (ss=%d pins=%s)" % (SS_PORT, ports))
+    UR_PORT = args.ur_port
+    UR_URL = None if args.no_ur else bc.load_ur_proxy(
+        None, args.ur_proxy_file, os.path.join(DIR, "ur-proxy.txt"))
+    if UR_URL:
+        try:
+            bc.parse_ur_proxy(UR_URL)
+        except ValueError as e:
+            log("ERROR: %s" % e)
+            return 1
+        log("UR fallback configured (entry port %d)" % UR_PORT)
+    all_ports = ports + [SS_PORT] + ([UR_PORT] if UR_URL else [])
+    if len(set(all_ports)) != len(all_ports):
+        log("ERROR: listener ports collide (ss=%d pins=%s ur=%s)"
+            % (SS_PORT, ports, UR_PORT if UR_URL else "-"))
         return 1
     PUBLIC_HOST = args.public_host
     NO_RESTART = args.no_restart
