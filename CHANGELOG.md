@@ -3,6 +3,12 @@
 每条写清：改了什么、修的是哪个 bug、怎么验的。新的在上。
 版本规则（2026-12-11 定）：按天归组——2026-12-09 首发 v0.1、12-10 一批 v0.2、12-11 一批 v0.3；以后大改动进一位，小修记日志不跳号。日志中旧「v2 / v2.1 / v3」是内部迭代名，对应关系：v2、v2.1 属 v0.1，v3 重构属 v0.2。
 
+## v0.5 · 2026-12-14 · harvest 收尾日志格式修复（小修，不跳号）
+
+- **改什么**：`scripts/harvest.py` 收尾的 `harvest done[...]` 汇总行改为单一映射格式化（抽成 `format_harvest_done()`），不再混用 `%s` 与 `%(name)d`；`pinned kept` 分支按当前 `node_name()` 规则刷新状态里存的节点名。新增 `tests/test_harvest.py` 回归测试。
+- **为什么**：混用占位符加元组传参每轮都抛 `TypeError: format requires a mapping`，配置已激活却以 rc=1 退出、汇总行不落日志（issue #2）；旧状态里的钉死节点名在命名规则变更后会指向配置中不存在的节点。
+- **怎么验**：`python3 -m unittest discover -s tests -v` 2 例通过；三脚本 `py_compile` 通过。
+
 ## v0.5 · 2026-12-13 · README 星数徽章（小修，不跳号）
 
 - **改什么**：`README.md` 与 `README.en.md` 顶部加 shields.io GitHub 星数徽章，带 `cacheSeconds=60` 压缓存，星数显示接近实时；点击跳 stargazers 页。

@@ -99,6 +99,16 @@ def log(msg):
             f.write(line + "\n")
 
 
+def format_harvest_done(country, stats):
+    # One mapping for every placeholder: mixing %s with %(name)d and
+    # passing a tuple raises "TypeError: format requires a mapping",
+    # which used to crash run() after the config was already activated.
+    return ("harvest done[%(cc)s]: candidates=%(candidates)d "
+            "alive=%(alive)d ip_pass=%(ip_pass)d "
+            "admitted=%(admitted)d pool=%(pool)d "
+            "pinned=%(pinned)s" % dict(stats, cc=country))
+
+
 # ---------------- OpenVPN liveness test (reference client) ----------------
 
 # Node configs come from VPN Gate's volunteer-submitted public list, i.e.
@@ -766,6 +776,11 @@ def harvest_country(raw, country, state):
             "pin candidate unverified")
     if pinned and switch_reason is None \
             and chosen_pin[3]["IP"] == pinned["ip"]:
+        # Refresh the stored name under the current node_name() rule:
+        # state written by an older version may carry a name the pool
+        # no longer renders, and the pinned listener would then point
+        # at a node that does not exist in the config.
+        pinned["name"] = node_name(chosen_pin[3], country)
         pin_row = chosen_pin
         log("pinned kept [%s]: %s (%s, alive_count=%d)"
             % (country, pinned["ip"], pinned["hostname"],
@@ -907,9 +922,7 @@ def run(args):
     for country, stats in all_stats.items():
         log("pool[%s]: %s" % (country,
                               ", ".join(pref_by_country[country][1])))
-        log("harvest done[%s]: candidates=%(candidates)d alive=%(alive)d "
-            "ip_pass=%(ip_pass)d admitted=%(admitted)d pool=%(pool)d "
-            "pinned=%(pinned)s" % (country, stats))
+        log(format_harvest_done(country, stats))
     log("harvest done: countries=%s activated=%s"
         % (",".join(all_stats), ok))
     return 0 if ok else 1
