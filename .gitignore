@@ -1,1 +1,6 @@
 __pycache__/
+
+# never commit the proxy core: the skill does not bundle third-party binaries
+mihomo*
+clash-meta*
+verge-mihomo*

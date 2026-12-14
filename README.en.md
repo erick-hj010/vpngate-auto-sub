@@ -34,6 +34,7 @@ Follow `SKILL.md`: step 0 picks a deployment mode, then execute that mode's step
 - `scripts/build_clash.py` — fetch the node list, rank IPs, generate a Mihomo subscription with per-country auto speed-test groups (default JP,KR dual pool; merge mode and direct mode)
 - `scripts/harvest.py` — the harvester that runs on your overseas VPS: every 30 minutes it live-tests each country pool, maintains it, rotates dead nodes, and manages the per-country pinned entries (gateway and Docker gateway modes)
 - `scripts/deploy_worker.py` — push the front-hop Worker to your own free Cloudflare account and bind a domain (Worker mode, no server needed)
+- `scripts/wash_nodes.py` — wash an existing node config by opening one real tunnel per node and keeping only the ones that pass (all five modes; for when you only have a YAML and no openvpn binary)
 
 Templates live in `templates/`: subscription-merge config, gateway config, Worker front code, and Worker merge config, each with commented placeholders.
 

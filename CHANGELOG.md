@@ -3,6 +3,12 @@
 每条写清：改了什么、修的是哪个 bug、怎么验的。新的在上。
 版本规则（2026-12-11 定）：按天归组——2026-12-09 首发 v0.1、12-10 一批 v0.2、12-11 一批 v0.3；以后大改动进一位，小修记日志不跳号。日志中旧「v2 / v2.1 / v3」是内部迭代名，对应关系：v2、v2.1 属 v0.1，v3 重构属 v0.2。
 
+## v0.6 · 2026-12-14 · wash_nodes.py（已有 openvpn 配置的清洗器）（大改动进一位）
+
+- **为什么**：`build_clash.py` 只按 Score＋ip-api 排位，不开隧道；`harvest.py` 开隧道但要 openvpn 二进制、得在 Linux 机器上。手上只有一份 YAML（Windows 桌面、手机侧、Worker 形态，或别人发布的公开订阅）时，没有任何东西能判断哪些节点真能通。现成的测速工具也不行：`faceair/clash-speedtest`（1k+ star）`go.mod` 钉死 `metacubex/mihomo v1.19.19`，而 `adapter/outbound/openvpn.go` 要 v1.19.28 才进仓库，它连节点都解析不了。
+- **改什么**：新增 `scripts/wash_nodes.py`（python3 标准库，无第三方依赖）。两阶段：给了 `--front` 就先对前置池跑 `/delay` 自检、挑最快活节点钉死（`--pin` 可跳过）；然后每个目标节点起一个**独立内核进程**（global 模式、只有一个代理、`dialer-proxy` 钉死），从该进程的 mixed 端口发真 HTTPS 请求判活；活下来的按耗时排序，原子写出 YAML。零存活不写文件。端口一律 `bind(0)` 让系统分配，每个进程带随机 secret，探完即杀。文档同步：SKILL.md 脚本速查＋故障速查三行、README 中英脚本清单、SECURITY.md 逐项说明加一行；版本号 v0.6.0。
+- **怎么验**：2026-12-14 本机 Windows + Mihomo v1.19.35 实测。JP+KR 16 个 openvpn 节点、120 个前置候选：前置自检 48/120 可用（最快 255ms），洗出 **16/16 存活**（250–608ms）；产出 `mihomo -t` 解析通过，真跑出口 `{"country":"South Korea","city":"Yangpyeong","isp":"Korea Telecom","proxy":false,"hosting":false}`，三次请求稳定同一 IP。同条件对照四组：裸连 0/16（`make OpenVPN handshake: context canceled`）；同一内核里切 select 组 0/16（`context deadline exceeded`）；`dialer-proxy` 指向 fallback 组全部 `HTTP 000`、指向具体节点全通；`/delay` 对 openvpn 返回 `Timeout` 而真流量 204。`py_compile` 通过，退出码 0，stdout 单行 JSON 可解析。未验：`proto: udp` 节点（本次池子全是 tcp）、Linux/macOS 真机（脚本按 `os.name` 分支却只在 Windows 跑过）。
+
 ## v0.5 · 2026-12-13 · README 星数徽章（小修，不跳号）
 
 - **改什么**：`README.md` 与 `README.en.md` 顶部加 shields.io GitHub 星数徽章，带 `cacheSeconds=60` 压缓存，星数显示接近实时；点击跳 stargazers 页。

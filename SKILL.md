@@ -1,6 +1,6 @@
 ---
 name: vpngate-home
-version: 0.5.0
+version: 0.6.0
 description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽出口（JP+KR 双池自动筛选/测活/换班/保鲜，每国一个钉死入口 fail-closed；俄泰小池备胎可选；可选 URnetwork 兜底出口，池全灭或需日韩以外国家时明示降级）。五种形态按家底选：机场合并、境外小机网关、海外直连、Cloudflare Worker 前置、Docker 网关。用户要日本/韩国住宅 IP、家宽出口、VPN Gate 节点池时使用。
 ---
 
@@ -377,6 +377,9 @@ docker run -d --name vpngate-gw --restart unless-stopped \
 |---|---|
 | 导入后节点全红/全部超时 | 客户端内核版本。低于 Mihomo 1.19.34 不认 OpenVPN 出站，升级客户端（或换 FlClash 最新版）再试，不要先怀疑节点 |
 | 在国内直连订阅全灭 | 预期现象：OpenVPN 握手被干扰。改走形态一（挂前置）、形态二/五（网关）或形态四（Worker 前置），不是配置写错了 |
+| 测速工具把 openvpn 节点全判死 | 两件事一起查：一是工具自带的内核版本——`clash-speedtest` 钉死 Mihomo 1.19.19，不认 openvpn；二是它是不是拿 `/proxies/{name}/delay` 当判据，该接口对 openvpn 一律 `Timeout`，而同一节点真流量是通的。要判活用 `scripts/wash_nodes.py` |
+| 自己写脚本洗节点，同一内核里切组测全是超时 | openvpn 隧道状态在组切换时被打断，日志为 `make OpenVPN handshake: context deadline exceeded`。改成一节点一进程（`wash_nodes.py` 就是这么做） |
+| 挂了前置，家宽节点还是全 `HTTP 000` | `dialer-proxy` 指向了 `url-test`/`fallback` 组，握手在组还在挑节点时被打断。改成指向一个具体节点名（`wash_nodes.py --pin` 干这个） |
 | 网关手机连不上，但机器上服务正常 | 云安全组是否放行了三个入口端口（443/2053/2054，入方向 TCP）。机器内防火墙和云安全组是两道门，缺一不可 |
 | 韩国钉死入口连不上、日本的正常 | 2054 端口漏放行/漏映射（双池新增的第三个入口），或韩国池本轮无活节点看 `harvest.log` 的 `pool[KR]` |
 | 自动池能用、钉死入口不通 | 看 `harvest.log` 最近一轮：该国钉死节点可能刚被判死、正在换钉（日志有 `PINNED SWITCH [JP/KR]` 行）。等一轮收割（≤30 分钟）再连；查 `harvest_state.json` 的 `pinned_by_country` 与出口是否一致 |
@@ -440,3 +443,19 @@ python3 scripts/harvest.py --dir <工作目录> --mihomo <mihomo 二进制路径
 - UR 兜底：默认读 `<dir>/ur-proxy.txt`（存在即启用，0600），`--ur-proxy-file` 指定、`--no-ur` 关闭；每轮验出口纯净度，`hosting=true` 本轮丢弃；UR 入口默认 2055（`--ur-port`），客户端 `client-ur.yaml`、密码 `sspass-ur.txt`
 - `--no-restart`：只校验＋换配置，不动服务（非 systemd 环境用，形态五容器内必加，重启 Mihomo 由入口脚本做）
 - 依赖：python3、openvpn 二进制、Mihomo ≥ 1.19.34、curl（生产路径实测用）
+
+**scripts/wash_nodes.py**——已有 openvpn 配置的清洗器（五种形态通用；手上只有一份 YAML、没有 openvpn 二进制时用）
+
+```
+python3 scripts/wash_nodes.py --config vpngate-jp-kr.yaml [--front best.yaml] [--pin <前置节点名>] \
+  [--mihomo <内核路径>] [-o washed.yaml] [-t 20] [-c 8]
+```
+
+- 干什么：把一份已经生成好、或别人给的 openvpn 节点配置逐个真连一遍，只留真能通的，输出可直接导入的 YAML。`build_clash.py` 只按 Score＋ip-api 排位、不开隧道；`harvest.py` 开隧道但要 openvpn 二进制、得在 Linux 机器上。脚本补的是「只有 YAML、没有 openvpn 二进制」这一格——Windows 桌面、手机侧、Worker 形态、别人发布的公开订阅
+- 为什么不给现成测速工具：`faceair/clash-speedtest`（1k+ star，搜「clash 测速」第一个）`go.mod` 钉死 `metacubex/mihomo v1.19.19`，而 `adapter/outbound/openvpn.go` 要 v1.19.28 才进仓库——它连这些节点都解析不了。逐 tag 拉源码验过：v1.19.19 是 404、v1.19.28 起才有
+- 为什么不用 `/proxies/{name}/delay`：实测 Mihomo v1.19.35 对 openvpn 出站一律返回 `Timeout`，而同一节点走真流量 0.41s 回 204。拿 delay 当判据的工具会把活的 openvpn 节点全判死。脚本的探针是「起内核 → 发真 HTTPS → 看状态码」
+- 为什么一节点一进程：在同一个内核里反复切 select 组成员，openvpn 隧道状态被复用，16 个节点 0 存活、日志刷 `make OpenVPN handshake: context deadline exceeded`；改成每节点独立进程后 16/16。这是全脚本最反直觉的一条，动了会退化
+- `--front` 为什么要钉死单个节点：`dialer-proxy` 指向 `url-test`/`fallback` 组时，握手在组还在挑节点的时候就被打断，全部 `HTTP 000`；指向一个具体节点名才通。脚本先对前置池跑 `/delay` 自检（前置是 vmess/vless，delay 对它们有效）、挑最快的钉死，再逐节点真连；`--pin` 可跳过自检直接指定
+- 国内裸连预期全灭：`make OpenVPN handshake: context canceled`。这是链路不是配置，加 `--front` 从境外发起
+- 零存活不写文件：`--out` 只在有存活时才原子替换（`.tmp`＋`os.replace`），不会用空配置覆盖好的订阅
+- 依赖：python3 标准库、Mihomo ≥ 1.19.28（实测 1.19.35）；stdout 只给一行 JSON 摘要，其余诊断走 stderr
